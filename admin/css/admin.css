@@ -1,0 +1,67 @@
+.tkautopilot-card {
+	background: #fff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	margin: 16px 0;
+	max-width: 960px;
+	padding: 8px 20px 16px;
+}
+
+.tkautopilot-headline {
+	align-items: center;
+	display: flex;
+	font-size: 16px;
+	font-weight: 600;
+	gap: 10px;
+}
+
+.tkautopilot-dot {
+	border-radius: 50%;
+	display: inline-block;
+	flex: none;
+	height: 12px;
+	width: 12px;
+}
+
+.tkautopilot-is-on .tkautopilot-dot { background: #00a32a; }
+.tkautopilot-is-running .tkautopilot-dot { background: #2271b1; }
+.tkautopilot-is-off .tkautopilot-dot { background: #8c8f94; }
+.tkautopilot-is-paused .tkautopilot-dot { background: #dba617; }
+.tkautopilot-is-error .tkautopilot-dot { background: #d63638; }
+
+.tkautopilot-facts {
+	display: grid;
+	gap: 4px 16px;
+	grid-template-columns: max-content 1fr;
+}
+
+.tkautopilot-facts dt { color: #50575e; }
+.tkautopilot-facts dd { margin: 0; }
+
+.tkautopilot-inline { display: inline-block; margin: 4px 8px 4px 0; }
+
+.tkautopilot-list { list-style: disc; margin-left: 20px; }
+
+.tkautopilot-checks li { margin: 4px 0; }
+
+.tkautopilot-badge {
+	border-radius: 3px;
+	display: inline-block;
+	font-size: 12px;
+	font-weight: 600;
+	min-width: 64px;
+	padding: 1px 6px;
+	text-align: center;
+}
+
+.tkautopilot-check-pass .tkautopilot-badge { background: #edfaef; color: #00701a; }
+.tkautopilot-check-warn .tkautopilot-badge { background: #fcf9e8; color: #6e4e00; }
+.tkautopilot-check-fail .tkautopilot-badge { background: #fcf0f1; color: #8a2424; }
+
+.tkautopilot-log .tkautopilot-when { color: #50575e; white-space: nowrap; width: 1%; }
+.tkautopilot-log pre { white-space: pre-wrap; }
+.tkautopilot-level-warning td:first-child { box-shadow: inset 3px 0 0 #dba617; }
+.tkautopilot-level-error td:first-child { box-shadow: inset 3px 0 0 #d63638; }
+
+.tkautopilot-feedback { display: flex; flex-wrap: wrap; gap: 20px; max-width: 960px; }
+.tkautopilot-feedback a { align-items: center; display: inline-flex; gap: 4px; text-decoration: none; }

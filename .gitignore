@@ -1,0 +1,17 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Build artifacts
+*.zip
+
+# Translations: ship languages/takumi-autopilot.pot only.
+# Bundling .po/.mo breaks the WordPress.org guidelines - translation is
+# handled by translate.wordpress.org.
+languages/*.po
+languages/*.mo

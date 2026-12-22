@@ -64,17 +64,33 @@ class TKAutopilot_Scheduler {
 	 * timestamp, in the site's timezone.
 	 */
 	public static function last_due() {
-		list( $hour, $minute ) = TKAutopilot_Settings::time_parts();
-
-		$tz    = wp_timezone();
-		$now   = new DateTimeImmutable( 'now', $tz );
-		$today = $now->setTime( $hour, $minute );
-
-		return ( $today > $now ? $today->modify( '-1 day' ) : $today )->getTimestamp();
+		return self::due_time( false );
 	}
 
 	public static function next_due() {
-		return self::last_due() + DAY_IN_SECONDS;
+		return self::due_time( true );
+	}
+
+	/**
+	 * Pick the local date before applying the configured time. Across a DST
+	 * change, consecutive runs can be less or more than 24 hours apart.
+	 *
+	 * @param bool $next Whether to find the next run instead of the last.
+	 * @return int Unix timestamp.
+	 */
+	private static function due_time( $next ) {
+		list( $hour, $minute ) = TKAutopilot_Settings::time_parts();
+
+		$now   = new DateTimeImmutable( 'now', wp_timezone() );
+		$today = $now->setTime( $hour, $minute );
+
+		if ( $next && $today <= $now ) {
+			return $now->modify( 'tomorrow' )->setTime( $hour, $minute )->getTimestamp();
+		}
+		if ( ! $next && $today > $now ) {
+			return $now->modify( 'yesterday' )->setTime( $hour, $minute )->getTimestamp();
+		}
+		return $today->getTimestamp();
 	}
 
 	/**

@@ -151,9 +151,17 @@ class TKAutopilot_Admin {
 		$open     = TKAutopilot_Window::open_job();
 		$gate     = TKAutopilot_State::get( 'last_gate' );
 		$held     = TKAutopilot_Window::held();
-		$skipped  = (array) TKAutopilot_State::get( 'last_skipped', array() );
+		$failing  = TKAutopilot_Window::failing();
+		$skipped  = array_filter(
+			(array) TKAutopilot_State::get( 'last_skipped', array() ),
+			function ( $item ) {
+				return in_array( $item['skip'], TKAutopilot_Pending::needs_a_person(), true );
+			}
+		);
 		$rp       = TKAutopilot_Restore_Point::current();
 		$incomplete = $rp && 'rollback_incomplete' === $rp['status'] && ! $open;
+		$format   = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
+		$unknown  = (int) TKAutopilot_State::get( 'check_failing_since', 0 );
 
 		echo '<div class="wrap tkautopilot">';
 		echo '<h1>' . esc_html__( 'Takumi Autopilot', 'takumi-autopilot' ) . '</h1>';
@@ -192,10 +200,33 @@ class TKAutopilot_Admin {
 					echo '<li>' . esc_html( TKAutopilot_Notifier::page_name( $page ) . ': ' . TKAutopilot_Notifier::reason_text( $reason, 0 ) ) . '</li>';
 				}
 			}
+			if ( ! empty( $gate['loopback'] ) ) {
+				/* translators: %s: error message from WordPress */
+				echo '<li>' . esc_html( sprintf( __( 'The server cannot open the site\'s own address, so the site cannot be checked before and after an update: %s', 'takumi-autopilot' ), $gate['loopback'] ) ) . '</li>';
+			}
 			echo '</ul>';
 			echo '<p>' . esc_html__( 'Until this is fixed, WordPress\'s own automatic updates are in charge. The check runs again at the next scheduled time, or now with the button below.', 'takumi-autopilot' ) . '</p>';
+		} elseif ( $unknown ) {
+			/* translators: %s: date and time */
+			self::status_line( 'paused', sprintf( __( 'On, but WordPress.org could not be reached since %s, so it is not known whether there are updates.', 'takumi-autopilot' ), wp_date( $format, $unknown ) ) );
+			echo '<p>' . esc_html__( 'It is tried again several times a day, or now with the button below. If this does not go away, the server is probably not allowed to connect to api.wordpress.org.', 'takumi-autopilot' ) . '</p>';
+		} elseif ( $held || $skipped || $failing ) {
+			$waiting = count( $held ) + count( $skipped ) + count( $failing );
+			self::status_line(
+				'on',
+				sprintf(
+					/* translators: %d: number of updates */
+					_n( 'On. Everything else is up to date or will be tonight; %d update is waiting, for the reason given below.', 'On. Everything else is up to date or will be tonight; %d updates are waiting, for the reasons given below.', $waiting, 'takumi-autopilot' ),
+					$waiting
+				)
+			);
 		} else {
 			self::status_line( 'on', __( 'On. Everything is updated automatically, with a rollback if anything breaks.', 'takumi-autopilot' ) );
+		}
+
+		// Running at all, but only because visitors keep waking it up.
+		if ( $settings['enabled'] && ! $open && 'catch-up' === TKAutopilot_State::get( 'tick_source' ) ) {
+			echo '<p class="description">' . esc_html__( 'WordPress\'s scheduled tasks (WP-Cron) are not running on this site, so Takumi Autopilot starts itself when the site is visited. That works, but only when there are visits: a real cron job on the server that calls wp-cron.php, or runs "wp takumi-autopilot run" once a day, is more dependable.', 'takumi-autopilot' ) . '</p>';
 		}
 
 		if ( ! $open && ! $incomplete ) {
@@ -203,10 +234,10 @@ class TKAutopilot_Admin {
 			$last_started = (int) TKAutopilot_State::get( 'last_started', 0 );
 			$next         = $last_started >= TKAutopilot_Scheduler::last_due() ? TKAutopilot_Scheduler::next_due() : time();
 			if ( $settings['enabled'] ) {
-				echo '<dt>' . esc_html__( 'Next run', 'takumi-autopilot' ) . '</dt><dd>' . esc_html( $next <= time() ? __( 'Within the hour', 'takumi-autopilot' ) : wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $next ) ) . '</dd>';
+				echo '<dt>' . esc_html__( 'Next run', 'takumi-autopilot' ) . '</dt><dd>' . esc_html( $next <= time() ? __( 'Within the hour', 'takumi-autopilot' ) : wp_date( $format, $next ) ) . '</dd>';
 			}
 			$checked = (int) TKAutopilot_State::get( 'last_checked', 0 );
-			echo '<dt>' . esc_html__( 'Last checked', 'takumi-autopilot' ) . '</dt><dd>' . esc_html( $checked ? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $checked ) : __( 'Not yet', 'takumi-autopilot' ) ) . '</dd>';
+			echo '<dt>' . esc_html__( 'Last checked', 'takumi-autopilot' ) . '</dt><dd>' . esc_html( $checked ? wp_date( $format, $checked ) : __( 'Not yet', 'takumi-autopilot' ) ) . '</dd>';
 			echo '</dl>';
 			self::button_form( 'tkautopilot_run_now', __( 'Run now', 'takumi-autopilot' ), 'primary' );
 		}
@@ -216,8 +247,8 @@ class TKAutopilot_Admin {
 		if ( $held ) {
 			echo '<div class="tkautopilot-card">';
 			echo '<h2>' . esc_html__( 'On hold', 'takumi-autopilot' ) . '</h2>';
-			echo '<p>' . esc_html__( 'These updates broke the site and were rolled back. They are skipped until a newer version comes out.', 'takumi-autopilot' ) . '</p>';
-			echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'Name', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'Version held', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'Since', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'What broke', 'takumi-autopilot' ) . '</th><th></th></tr></thead><tbody>';
+			echo '<p>' . esc_html__( 'These updates broke the site and were rolled back. Each is tried again on the date shown, in case whatever stood in its way has changed - and a newer version is installed as soon as it comes out.', 'takumi-autopilot' ) . '</p>';
+			echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'Name', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'Version held', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'Since', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'Tries', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'Next try', 'takumi-autopilot' ) . '</th><th>' . esc_html__( 'What broke', 'takumi-autopilot' ) . '</th><th></th></tr></thead><tbody>';
 			foreach ( $held as $key => $h ) {
 				$broke = array();
 				foreach ( (array) $h['problems'] as $page => $reason ) {
@@ -225,7 +256,10 @@ class TKAutopilot_Admin {
 				}
 				echo '<tr><td>' . esc_html( 'translation' === $h['type'] ? __( 'Translations', 'takumi-autopilot' ) : $h['name'] ) . '</td>';
 				echo '<td>' . esc_html( 'translation' === $h['type'] ? '-' : $h['to'] ) . '</td>';
+				$retry = TKAutopilot_Window::retry_time( $h );
 				echo '<td>' . esc_html( wp_date( get_option( 'date_format' ), (int) $h['since'] ) ) . '</td>';
+				echo '<td>' . esc_html( (string) ( isset( $h['attempts'] ) ? (int) $h['attempts'] : 1 ) ) . '</td>';
+				echo '<td>' . esc_html( $retry <= time() ? __( 'Next run', 'takumi-autopilot' ) : wp_date( get_option( 'date_format' ), $retry ) ) . '</td>';
 				echo '<td>' . esc_html( implode( '; ', $broke ) ) . '</td><td>';
 				self::button_form( 'tkautopilot_release', __( 'Try again next run', 'takumi-autopilot' ), 'secondary', array( 'key' => $key ) );
 				echo '</td></tr>';
@@ -234,21 +268,26 @@ class TKAutopilot_Admin {
 		}
 
 		// --- Skipped ---------------------------------------------------
-		$skipped = array_filter(
-			$skipped,
-			function ( $item ) {
-				return in_array( $item['skip'], array( TKAutopilot_Pending::SKIP_VCS, TKAutopilot_Pending::SKIP_REQUIREMENTS ), true );
-			}
-		);
-		if ( $skipped ) {
+		if ( $skipped || $failing ) {
 			echo '<div class="tkautopilot-card">';
 			echo '<h2>' . esc_html__( 'Not updated automatically', 'takumi-autopilot' ) . '</h2><ul class="tkautopilot-list">';
 			foreach ( $skipped as $item ) {
-				$why = TKAutopilot_Pending::SKIP_VCS === $item['skip']
-					? __( 'it is under version control (Git or similar), so updating it would overwrite your working copy', 'takumi-autopilot' )
-					: __( 'the new version needs a newer PHP or database than this server has', 'takumi-autopilot' );
 				/* translators: 1: name, 2: version, 3: reason */
-				echo '<li>' . esc_html( sprintf( __( '%1$s %2$s: %3$s.', 'takumi-autopilot' ), $item['name'], $item['to'], $why ) ) . '</li>';
+				echo '<li>' . esc_html( sprintf( __( '%1$s %2$s: %3$s.', 'takumi-autopilot' ), $item['name'], $item['to'], TKAutopilot_Notifier::skip_text( $item['skip'] ) ) ) . '</li>';
+			}
+			foreach ( $failing as $item ) {
+				$why = 'not_applied' === $item['status']
+					? TKAutopilot_Notifier::decline_text( $item['reason'] )
+					: ( '' !== $item['error'] ? $item['error'] : __( 'The update could not be installed. It will be tried again in the next run.', 'takumi-autopilot' ) );
+				echo '<li>' . esc_html(
+					sprintf(
+						/* translators: 1: name and version, 2: date, 3: what went wrong (a sentence) */
+						__( '%1$s (since %2$s): %3$s', 'takumi-autopilot' ),
+						'translation' === $item['type'] ? __( 'Translations', 'takumi-autopilot' ) : $item['name'] . ' ' . $item['to'],
+						wp_date( get_option( 'date_format' ), (int) $item['since'] ),
+						$why
+					)
+				) . '</li>';
 			}
 			echo '</ul></div>';
 		}

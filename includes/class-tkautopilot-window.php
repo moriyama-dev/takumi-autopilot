@@ -17,6 +17,12 @@
  *                 that broke the site, and start a fresh window for the rest.
  *   finish        Throw the restore point away and let visitors back in.
  *
+ * A held update is not given up on. Once the other updates of the night are
+ * in it gets one more try in a window of its own - the cause is often a
+ * companion plugin that had not been updated yet - and after that it is
+ * tried again at growing intervals, and at once when a newer version is
+ * offered.
+ *
  * Each step is a chunk of a TKAutopilot_Runner job, so a slow host that cuts
  * requests short still gets through it.
  *
@@ -38,7 +44,19 @@ class TKAutopilot_Window {
 	const FREEZE_SECONDS = 900;
 
 	/** Windows started in a row after rollbacks, before waiting for the next day. */
-	const MAX_CHAINED = 3;
+	const MAX_CHAINED = 5;
+
+	/** Seconds to wait before a failed health check is repeated. */
+	const CONFIRM_WAIT = 5;
+
+	/** Runs in a row an update may stop the process before it is put on hold. */
+	const INTERRUPT_LIMIT = 2;
+
+	/** Extra tries, an hour apart, for a run that could not start for a passing reason. */
+	const SOFT_RETRIES = 2;
+
+	/** State key: updates that could not be installed, without harm to the site. */
+	const FAILING_KEY = 'failing';
 
 	const HELD_KEY   = 'held';
 	const OUTBOX_KEY = 'outbox';
@@ -64,9 +82,10 @@ class TKAutopilot_Window {
 	 * @param string $trigger    "schedule", "manual", "cli" or "retry".
 	 * @param string $owner_hash Hash of the owner cookie, for a window started from the screen.
 	 * @param int    $chained    How many windows ran before this one in the same chain.
+	 * @param bool   $held_only  Whether the window is only for held updates that are due for another try.
 	 * @return int|false Job id.
 	 */
-	public static function start( $trigger, $owner_hash = '', $chained = 0 ) {
+	public static function start( $trigger, $owner_hash = '', $chained = 0, $held_only = false ) {
 		$open = self::open_job();
 		if ( $open ) {
 			return false;
@@ -78,11 +97,15 @@ class TKAutopilot_Window {
 				'trigger'    => $trigger,
 				'owner_hash' => $owner_hash,
 				'chained'    => (int) $chained,
+				'held_only'  => (bool) $held_only,
 			),
 			1
 		);
 
 		TKAutopilot_State::set( 'last_started', time() );
+		// Kept with it for soft_fail(), which may run at must-use time,
+		// when the scheduler is not there to ask.
+		TKAutopilot_State::set( 'started_due', TKAutopilot_Scheduler::last_due() );
 
 		return $job['id'];
 	}
@@ -134,13 +157,13 @@ class TKAutopilot_Window {
 			case 'restore_point':
 				return self::step_restore_point( $state );
 			case 'update':
-				return self::step_update( $state );
+				return self::step_update( $state, $job_id );
 			case 'check':
 				return self::step_check( $state );
 			case 'rollback':
 				return self::step_rollback( $state, $payload );
 			case 'finish':
-				return self::step_finish( $state );
+				return self::step_finish( $state, $payload );
 		}
 
 		throw new TKAutopilot_Job_Fatal( 'unknown_step' );
@@ -169,16 +192,43 @@ class TKAutopilot_Window {
 			}
 		}
 
-		TKAutopilot_Pending::refresh();
-		$pending = TKAutopilot_Pending::collect();
+		$refresh = TKAutopilot_Pending::refresh();
+		if ( ! $refresh['ok'] ) {
+			// "Nothing to update" would be a lie: nobody knows. Say so, and
+			// come back to it soon rather than tomorrow.
+			$since = (int) TKAutopilot_State::get( 'check_failing_since', 0 );
+			if ( ! $since ) {
+				$since = time();
+				TKAutopilot_State::set( 'check_failing_since', $since );
+			}
+			self::record(
+				TKAutopilot_State::LEVEL_WARNING,
+				'check_failed',
+				array(
+					'failed' => $refresh['failed'],
+					'error'  => $refresh['error'],
+					'since'  => $since,
+				),
+				time() - $since >= DAY_IN_SECONDS,
+				'check_failed'
+			);
+			self::soft_fail();
+			return self::next( $state, 'gate', true );
+		}
+		TKAutopilot_State::delete( 'check_failing_since' );
 
-		$state['skipped'] = $pending['skipped'];
-		$state['items']   = $pending['items'];
-		$state['results'] = array();
-		$state['index']   = 0;
+		$pending = TKAutopilot_Pending::collect( ! empty( $payload['held_only'] ) );
+		self::prune_held( $pending['offered'] );
+
+		$state['skipped']  = $pending['skipped'];
+		$state['items']    = $pending['items'];
+		$state['is_retry'] = $pending['is_retry'];
+		$state['results']  = array();
+		$state['index']    = 0;
 
 		TKAutopilot_State::set( 'last_checked', time() );
 		TKAutopilot_State::set( 'last_skipped', $pending['skipped'] );
+		self::report_skipped( $pending['skipped'] );
 
 		if ( ! $state['items'] ) {
 			TKAutopilot_State::set( 'last_gate', array( 'ok' => true ) );
@@ -223,25 +273,57 @@ class TKAutopilot_Window {
 		$problems = TKAutopilot_Health::baseline_problems( $baseline );
 
 		if ( $problems ) {
-			self::record(
-				TKAutopilot_State::LEVEL_ERROR,
-				'unhealthy_before',
-				array(
-					'problems' => $problems,
-					'results'  => $baseline,
-					'items'    => self::item_names( $state['items'] ),
-				),
-				true,
-				'unhealthy_before:' . implode( ',', array_keys( $problems ) )
+			// One slow answer in the middle of the night is not a broken
+			// site. Only what fails twice counts.
+			sleep( self::CONFIRM_WAIT );
+			$baseline = TKAutopilot_Health::probe();
+			$problems = TKAutopilot_Health::baseline_problems( $baseline );
+		}
+
+		if ( $problems ) {
+			$unreachable = TKAutopilot_Health::unreachable( $baseline );
+
+			if ( null !== $unreachable ) {
+				// Not one page answered. That is not the site being broken -
+				// visitors may see it perfectly well - but this server being
+				// unable to request its own address.
+				self::record(
+					TKAutopilot_State::LEVEL_ERROR,
+					'loopback_failed',
+					array(
+						'error' => $unreachable,
+						'url'   => home_url( '/' ),
+						'items' => self::item_names( $state['items'] ),
+					),
+					true,
+					'loopback_failed'
+				);
+			} else {
+				self::record(
+					TKAutopilot_State::LEVEL_ERROR,
+					'unhealthy_before',
+					array(
+						'problems' => $problems,
+						'results'  => $baseline,
+						'items'    => self::item_names( $state['items'] ),
+					),
+					true,
+					'unhealthy_before:' . implode( ',', array_keys( $problems ) )
+				);
+			}
+
+			$gate = array(
+				'ok'   => false,
+				'time' => time(),
 			);
-			TKAutopilot_State::set(
-				'last_gate',
-				array(
-					'ok'       => false,
-					'unhealthy' => $problems,
-					'time'     => time(),
-				)
-			);
+			if ( null !== $unreachable ) {
+				$gate['loopback'] = $unreachable;
+			} else {
+				$gate['unhealthy'] = $problems;
+			}
+			TKAutopilot_State::set( 'last_gate', $gate );
+
+			self::soft_fail();
 			return self::next( $state, 'baseline', true );
 		}
 
@@ -283,15 +365,35 @@ class TKAutopilot_Window {
 		return self::next( $state, $done ? 'update' : 'restore_point' );
 	}
 
-	private static function step_update( array $state ) {
+	private static function step_update( array $state, $job_id ) {
 		$index = (int) $state['index'];
 		if ( $index >= count( $state['items'] ) ) {
 			return self::next( $state, 'finish' );
 		}
 
-		$item   = $state['items'][ $index ];
+		$item = $state['items'][ $index ];
+
+		// The mark below is still there: a process started this update and
+		// never reported back. Its files may be half written, and applying
+		// the update a second time on top of them would only pile a second
+		// unknown on the first. Go back to the restore point instead.
+		if ( ! empty( $state['applying'] ) ) {
+			unset( $state['applying'] );
+			$state['culprit']     = $item;
+			$state['problems']    = array( 'update' => 'interrupted' );
+			$state['probe']       = array();
+			$state['interrupted'] = true;
+			return self::next( $state, 'rollback' );
+		}
+
+		// Written straight to the job, not returned with the result: it has
+		// to be on record before the update starts, not after.
+		$state['applying'] = true;
+		TKAutopilot_Jobs::update( $job_id, array( 'state' => wp_json_encode( $state ) ) );
+
 		$result = self::apply( $item, $state['pass'] );
 
+		unset( $state['applying'] );
 		$state['results'][ $item['key'] ] = $result;
 
 		// WordPress found a fatal error itself and put the plugin's files
@@ -315,6 +417,15 @@ class TKAutopilot_Window {
 
 		$problems = TKAutopilot_Health::problems( $results, $state['baseline'] );
 		if ( $problems ) {
+			// A rollback puts this version on hold, so it must not be decided
+			// by one request that happened to time out. Ask again; the second
+			// answer is the one that counts.
+			sleep( self::CONFIRM_WAIT );
+			TKAutopilot_Guard::extend_freeze( self::FREEZE_SECONDS );
+			$results  = TKAutopilot_Health::probe( $state['pass'] );
+			$problems = TKAutopilot_Health::problems( $results, $state['baseline'] );
+		}
+		if ( $problems ) {
 			$state['culprit']  = $item;
 			$state['problems'] = $problems;
 			$state['probe']    = $results;
@@ -329,9 +440,10 @@ class TKAutopilot_Window {
 		$outcome = TKAutopilot_Restore_Point::rollback();
 		$after   = TKAutopilot_Health::probe( $state['pass'] );
 		$healthy = ! TKAutopilot_Health::problems( $after, $state['baseline'] );
+		$sound   = $outcome['ok'] && $healthy;
 
-		$culprit = $state['culprit'];
-		self::hold( $culprit, $state['problems'] );
+		$culprit     = $state['culprit'];
+		$interrupted = ! empty( $state['interrupted'] );
 
 		// Everything else that was in this window was undone too.
 		$reverted = array();
@@ -346,6 +458,18 @@ class TKAutopilot_Window {
 				$untried[] = $item['name'];
 			}
 		}
+		$others = (bool) ( $reverted || $untried );
+
+		// An update that broke the site is held. One that was cut short by
+		// the server is only held once it has done so repeatedly: the first
+		// time, the server may simply have been busy.
+		$hold = null;
+		if ( ! $interrupted ) {
+			$hold = self::hold( $culprit, $state['problems'], $others );
+		} elseif ( self::count_interruption( $culprit ) ) {
+			// No second try tonight for this one: it would stop the run again.
+			$hold = self::hold( $culprit, $state['problems'], false );
+		}
 
 		if ( $outcome['ok'] ) {
 			TKAutopilot_Restore_Point::discard();
@@ -353,11 +477,18 @@ class TKAutopilot_Window {
 		TKAutopilot_Guard::clear_freeze();
 
 		$chained = isset( $payload['chained'] ) ? (int) $payload['chained'] : 0;
-		$again   = $outcome['ok'] && $healthy && ( $reverted || $untried ) && $chained + 1 < self::MAX_CHAINED;
+		$room    = $chained + 1 < self::MAX_CHAINED;
+		$again   = $sound && $hold && $others && $room;
+
+		// Cut short for the first time: the whole run gets another go on
+		// the next tick, this update included.
+		$soon = ( $interrupted && ! $hold && $sound ) ? self::soft_fail() : false;
+
+		$event = $interrupted ? 'expired_rolled_back' : 'rolled_back';
 
 		self::record(
-			$outcome['ok'] && $healthy ? TKAutopilot_State::LEVEL_WARNING : TKAutopilot_State::LEVEL_ERROR,
-			$outcome['ok'] ? 'rolled_back' : 'rollback_incomplete',
+			$sound ? TKAutopilot_State::LEVEL_WARNING : TKAutopilot_State::LEVEL_ERROR,
+			$outcome['ok'] ? $event : 'rollback_incomplete',
 			array(
 				'culprit'       => $culprit,
 				'problems'      => $state['problems'],
@@ -367,26 +498,45 @@ class TKAutopilot_Window {
 				'errors'        => $outcome['errors'],
 				'healthy_after' => $healthy,
 				'retrying'      => $again,
+				'soon'          => $soon,
 				'result'        => isset( $state['results'][ $culprit['key'] ] ) ? $state['results'][ $culprit['key'] ] : null,
+				'item'          => $culprit['name'],
+				'held'          => (bool) $hold,
+				'attempt'       => $hold ? (int) $hold['attempts'] : 0,
+				'retry_at'      => $hold ? (int) $hold['retry_at'] : 0,
 			),
-			true
+			// A version that is about to get its second chance tonight is
+			// not news yet, and one that fails again weeks later is not news
+			// any more. Anything that leaves the site in doubt always is.
+			! $sound || ( $hold ? $hold['notify'] : ! $soon ),
+			( $sound && ! $hold ) ? 'expired' : ''
 		);
 
 		if ( $again ) {
 			// This job is still open, and only one window may be. The next
 			// one is started once this one is closed; see on_job_finished().
 			TKAutopilot_State::set( 'retry_after_close', $chained + 1 );
+		} elseif ( $sound && $room && self::due_retries() ) {
+			TKAutopilot_State::set( 'retry_after_close', $chained + 1 );
+			TKAutopilot_State::set( 'retry_held_only', 1 );
 		}
 
 		return self::next( $state, 'rollback', true );
 	}
 
-	private static function step_finish( array $state ) {
+	private static function step_finish( array $state, array $payload ) {
 		TKAutopilot_Restore_Point::discard();
 		TKAutopilot_Guard::clear_freeze();
 
 		$updated = array();
 		$errors  = array();
+		$streak  = (array) TKAutopilot_State::get( 'error_streak', array() );
+		$cut     = (array) TKAutopilot_State::get( 'interrupt_streak', array() );
+		$before  = array( $streak, $cut );
+		$failing = self::failing();
+
+		$was_failing = $failing;
+
 		foreach ( $state['items'] as $item ) {
 			$result = isset( $state['results'][ $item['key'] ] ) ? $state['results'][ $item['key'] ] : null;
 			if ( $result && 'updated' === $result['status'] ) {
@@ -396,35 +546,132 @@ class TKAutopilot_Window {
 					'to'   => $item['to'],
 				);
 				self::release_hold( $item['key'] );
-			} elseif ( $result ) {
-				$errors[] = array(
+				// "Several runs in a row" must mean in a row.
+				unset( $streak[ md5( $item['name'] ) ], $cut[ $item['key'] ] );
+				unset( $failing[ $item['key'] ] );
+			} elseif ( $result && 'gone' !== $result['status'] ) {
+				// ("gone": the offer had disappeared by the time its turn
+				// came - installed by hand, most likely. Nothing to report.)
+				$error    = array(
 					'name'   => $item['name'],
 					'status' => $result['status'],
+					'reason' => isset( $result['reason'] ) ? $result['reason'] : '',
 					'error'  => isset( $result['error'] ) ? $result['error'] : '',
 				);
+				$errors[] = $error;
+
+				$failing[ $item['key'] ] = $error + array(
+					'type'  => $item['type'],
+					'to'    => $item['to'],
+					'since' => isset( $failing[ $item['key'] ]['since'] ) ? (int) $failing[ $item['key'] ]['since'] : time(),
+				);
 			}
+		}
+
+		if ( $failing !== $was_failing ) {
+			TKAutopilot_State::set( self::FAILING_KEY, $failing );
 		}
 
 		TKAutopilot_State::set( 'last_success', time() );
 		self::record( TKAutopilot_State::LEVEL_INFO, 'window_complete', array( 'updated' => $updated ), false );
 
 		// An update that failed without breaking anything (a download that
-		// timed out, say) is retried tomorrow. Only a repeat is worth an email.
+		// timed out, say) is retried tomorrow. Only a repeat is worth an
+		// email - unless WordPress refused for a reason that tomorrow will
+		// not change, which is worth one straight away.
+		$lasting = array( 'updater_disabled', 'filesystem', 'vcs', 'filter', 'requirements' );
 		foreach ( $errors as $error ) {
-			$streak = (array) TKAutopilot_State::get( 'error_streak', array() );
-			$key    = md5( $error['name'] );
+			$key            = md5( $error['name'] );
 			$streak[ $key ] = isset( $streak[ $key ] ) ? $streak[ $key ] + 1 : 1;
-			TKAutopilot_State::set( 'error_streak', $streak );
 			self::record(
 				TKAutopilot_State::LEVEL_WARNING,
 				'item_failed',
 				$error,
-				$streak[ $key ] >= 3,
+				$streak[ $key ] >= 3 || in_array( $error['reason'], $lasting, true ),
 				'item_failed:' . $key
 			);
 		}
 
+		if ( array( $streak, $cut ) !== $before ) {
+			TKAutopilot_State::set( 'error_streak', $streak );
+			TKAutopilot_State::set( 'interrupt_streak', $cut );
+		}
+
+		// The fresh updates are in. Now the held ones that are due get their
+		// turn, in a window of their own.
+		$chained = isset( $payload['chained'] ) ? (int) $payload['chained'] : 0;
+		if ( empty( $state['is_retry'] ) && $chained + 1 < self::MAX_CHAINED && self::due_retries() ) {
+			TKAutopilot_State::set( 'retry_after_close', $chained + 1 );
+			TKAutopilot_State::set( 'retry_held_only', 1 );
+		}
+
 		return self::next( $state, 'finish', true );
+	}
+
+	/**
+	 * Note that a run came to nothing for a reason that may well be gone in
+	 * an hour: WordPress.org did not answer, the site was not responding,
+	 * the server ended the process. The scheduler then tries again on its
+	 * next ticks instead of waiting for tomorrow - a limited number of
+	 * times. See TKAutopilot_Scheduler::run_is_due().
+	 *
+	 * Uses nothing but the state table, because recover_expired() calls it
+	 * at must-use time.
+	 *
+	 * @return bool Whether another try will follow shortly.
+	 */
+	private static function soft_fail() {
+		$due   = (int) TKAutopilot_State::get( 'started_due', 0 );
+		$soft  = TKAutopilot_State::get( 'soft_fail' );
+		$count = ( is_array( $soft ) && isset( $soft['due'], $soft['count'] ) && (int) $soft['due'] === $due ) ? (int) $soft['count'] + 1 : 1;
+
+		TKAutopilot_State::set(
+			'soft_fail',
+			array(
+				'due'   => $due,
+				'count' => $count,
+				'at'    => time(),
+			)
+		);
+
+		return $count <= self::SOFT_RETRIES;
+	}
+
+	/**
+	 * Tell the administrator, once, about updates that will never install
+	 * themselves: they need a newer PHP, a licence, or a decision.
+	 *
+	 * "Once" is per update and reason. Nothing is remembered for an update
+	 * that is no longer skipped, so the same problem coming back later is
+	 * reported again.
+	 *
+	 * @param array $skipped Skipped items from TKAutopilot_Pending::collect().
+	 */
+	private static function report_skipped( array $skipped ) {
+		$told = (array) TKAutopilot_State::get( 'skip_told', array() );
+		$now  = array();
+		$new  = array();
+
+		foreach ( $skipped as $item ) {
+			if ( ! in_array( $item['skip'], TKAutopilot_Pending::needs_a_person(), true ) ) {
+				continue;
+			}
+			$now[ $item['key'] ] = $item['skip'];
+			if ( ! isset( $told[ $item['key'] ] ) || $told[ $item['key'] ] !== $item['skip'] ) {
+				$new[] = array(
+					'name' => $item['name'],
+					'to'   => $item['to'],
+					'skip' => $item['skip'],
+				);
+			}
+		}
+
+		if ( $now !== $told ) {
+			TKAutopilot_State::set( 'skip_told', $now );
+		}
+		if ( $new ) {
+			self::record( TKAutopilot_State::LEVEL_WARNING, 'needs_you', array( 'items' => $new ), true );
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -509,20 +756,38 @@ class TKAutopilot_Window {
 		$updater    = new WP_Automatic_Updater();
 		$codes      = array();
 		$error      = '';
+		$reason     = '';
 		$was_active = 'plugin' === $type && is_plugin_active( $item['id'] );
+
+		// Downloading and unpacking can be silent for minutes. Nobody else
+		// may take the job for as long as the freeze itself would last.
+		TKAutopilot_Runner::touch( self::FREEZE_SECONDS );
 
 		try {
 			if ( 'translation' === $type ) {
-				$ok = true;
+				$ok       = true;
+				$declined = null;
 				foreach ( $offer as $translation ) {
 					$result = $updater->update( 'translation', $translation );
 					if ( is_wp_error( $result ) ) {
 						$ok      = false;
 						$codes[] = $result->get_error_code();
 						$error   = $result->get_error_message();
+					} elseif ( ! $result ) {
+						// Not an error, and not installed either. Calling
+						// that a success would have the same translation
+						// "updated" again every night, for ever.
+						$declined = $translation;
 					}
 				}
-				$status = $ok ? 'updated' : 'error';
+				if ( ! $ok ) {
+					$status = 'error';
+				} elseif ( $declined ) {
+					$status = 'not_applied';
+					$reason = self::why_declined( $updater, $type, $declined );
+				} else {
+					$status = 'updated';
+				}
 			} else {
 				$result = $updater->update( $type, $offer );
 				if ( is_wp_error( $result ) ) {
@@ -531,10 +796,17 @@ class TKAutopilot_Window {
 					$error  = implode( ' ', $result->get_error_messages() );
 				} elseif ( false === $result || null === $result ) {
 					$status = 'not_applied';
+					$reason = self::why_declined( $updater, $type, $offer );
 				} else {
 					$status = 'updated';
 				}
 			}
+		} catch ( Throwable $e ) {
+			// Code run by the update threw. Nothing says how far the update
+			// got, so it counts as having broken the site.
+			$status = 'fatal';
+			$reason = 'exception';
+			$error  = $e->getMessage();
 		} finally {
 			foreach ( $filters as $hook => $callback ) {
 				remove_filter( $hook, $callback, PHP_INT_MAX );
@@ -564,7 +836,6 @@ class TKAutopilot_Window {
 		// New core files on an old database: wp-admin would only show the
 		// "Database update required" screen, and the front end runs code
 		// written for tables it does not have yet.
-		$reason = '';
 		if ( 'core' === $type && 'updated' === $status && ! TKAutopilot_Health::upgrade_database( $pass ) ) {
 			$status = 'fatal';
 			$reason = 'database_not_upgraded';
@@ -592,7 +863,69 @@ class TKAutopilot_Window {
 	 */
 	public static function keepalive( $value ) {
 		TKAutopilot_Guard::extend_freeze( self::FREEZE_SECONDS );
+		TKAutopilot_Runner::touch( self::FREEZE_SECONDS );
 		return $value;
+	}
+
+	/**
+	 * WordPress's updater came back without having done anything, and it
+	 * does not say why. Its questions are asked again here, one at a time
+	 * and in its order, to find the one that was answered with no - while
+	 * the filters set by apply() are still in place.
+	 *
+	 * @param WP_Automatic_Updater $updater The updater.
+	 * @param string               $type    Item type.
+	 * @param object               $offer   The offer it was given.
+	 * @return string Reason code; see TKAutopilot_Notifier::decline_text().
+	 */
+	private static function why_declined( $updater, $type, $offer ) {
+		if ( $updater->is_disabled() ) {
+			return 'updater_disabled';
+		}
+
+		switch ( $type ) {
+			case 'core':
+				$context = ABSPATH;
+				break;
+			case 'plugin':
+				$context = WP_PLUGIN_DIR;
+				break;
+			case 'theme':
+				$context = get_theme_root( isset( $offer->theme ) ? $offer->theme : '' );
+				break;
+			default:
+				$context = WP_CONTENT_DIR;
+		}
+
+		$relaxed = 'core' === $type && isset( $offer->new_files ) && ! $offer->new_files;
+		if ( 'direct' !== get_filesystem_method( array(), $context, $relaxed ) ) {
+			return 'filesystem';
+		}
+		if ( $updater->is_vcs_checkout( $context ) ) {
+			return 'vcs';
+		}
+
+		/** This filter is documented in wp-admin/includes/class-wp-automatic-updater.php */
+		if ( ! apply_filters( 'auto_update_' . $type, true, $offer ) ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core hook.
+			return 'filter';
+		}
+
+		if ( 'core' === $type ) {
+			global $wpdb;
+			if ( isset( $offer->php_version ) && version_compare( PHP_VERSION, $offer->php_version, '<' ) ) {
+				return 'requirements';
+			}
+			if ( isset( $offer->mysql_version ) && ! empty( $wpdb->is_mysql ) && version_compare( $wpdb->db_version(), $offer->mysql_version, '<' ) ) {
+				return 'requirements';
+			}
+			if ( get_option( 'core_updater.lock' ) ) {
+				return 'locked';
+			}
+		} elseif ( ! empty( $offer->requires_php ) && version_compare( PHP_VERSION, $offer->requires_php, '<' ) ) {
+			return 'requirements';
+		}
+
+		return 'unknown';
 	}
 
 	/**
@@ -631,10 +964,12 @@ class TKAutopilot_Window {
 
 		$chained = (int) TKAutopilot_State::get( 'retry_after_close', 0 );
 		if ( $chained ) {
+			$held_only = (bool) TKAutopilot_State::get( 'retry_held_only', 0 );
 			TKAutopilot_State::delete( 'retry_after_close' );
-			$next = self::start( 'retry', '', $chained );
+			TKAutopilot_State::delete( 'retry_held_only' );
+			$next = self::start( 'retry', '', $chained, $held_only );
 			if ( $next ) {
-				TKAutopilot_Runner::dispatch( $next );
+				TKAutopilot_Runner::follow_with( $next );
 			}
 		}
 	}
@@ -716,6 +1051,21 @@ class TKAutopilot_Window {
 	 * @return bool Whether the site is back to the restore point.
 	 */
 	public static function recover_expired( array $freeze ) {
+		// Which update was the window busy with when it stopped? An update
+		// that stops the process night after night would otherwise keep
+		// every other update from ever being installed.
+		$item = null;
+		$job  = empty( $freeze['job'] ) ? null : TKAutopilot_Jobs::get( (int) $freeze['job'] );
+		if ( $job ) {
+			$state = TKAutopilot_Jobs::decode( $job->state );
+			$index = isset( $state['index'] ) ? (int) $state['index'] : -1;
+			$step  = isset( $state['step'] ) ? $state['step'] : '';
+			$busy  = ( 'update' === $step && ! empty( $state['applying'] ) ) || 'check' === $step;
+			if ( $busy && isset( $state['items'][ $index ] ) ) {
+				$item = $state['items'][ $index ];
+			}
+		}
+
 		$rp      = TKAutopilot_Restore_Point::current();
 		$outcome = $rp ? TKAutopilot_Restore_Point::rollback() : array(
 			'ok'     => true,
@@ -726,9 +1076,9 @@ class TKAutopilot_Window {
 			TKAutopilot_Restore_Point::discard();
 		}
 
-		if ( ! empty( $freeze['job'] ) ) {
+		if ( $job ) {
 			TKAutopilot_Jobs::update(
-				(int) $freeze['job'],
+				(int) $job->id,
 				array(
 					'status'     => TKAutopilot_Jobs::STATUS_FAILED,
 					'message'    => 'expired',
@@ -737,14 +1087,36 @@ class TKAutopilot_Window {
 			);
 		}
 
+		$hold = null;
+		$soon = false;
+		if ( $outcome['ok'] ) {
+			if ( $item && self::count_interruption( $item ) ) {
+				$hold = self::hold( $item, array( 'update' => 'interrupted' ), false );
+				// The rest need not wait for tomorrow now that it is out of the way.
+				TKAutopilot_State::set( 'last_started', 0 );
+			} else {
+				// The first time, or no telling which update it was: the
+				// run gets another go on the next tick.
+				$soon = self::soft_fail();
+			}
+		}
+
 		self::record(
 			$outcome['ok'] ? TKAutopilot_State::LEVEL_WARNING : TKAutopilot_State::LEVEL_ERROR,
 			$outcome['ok'] ? 'expired_rolled_back' : 'rollback_incomplete',
 			array(
-				'started' => isset( $freeze['started'] ) ? (int) $freeze['started'] : 0,
-				'errors'  => $outcome['errors'],
+				'started'  => isset( $freeze['started'] ) ? (int) $freeze['started'] : 0,
+				'errors'   => $outcome['errors'],
+				'item'     => $item ? $item['name'] : '',
+				'held'     => (bool) $hold,
+				'attempt'  => $hold ? (int) $hold['attempts'] : 0,
+				'retry_at' => $hold ? (int) $hold['retry_at'] : 0,
+				'soon'     => $soon,
 			),
-			true
+			// Told once it is certain that the run will not simply succeed
+			// an hour from now.
+			! $outcome['ok'] || ( $hold ? $hold['notify'] : ! $soon ),
+			( $outcome['ok'] && ! $hold ) ? 'expired' : ''
 		);
 
 		return $outcome['ok'];
@@ -766,20 +1138,151 @@ class TKAutopilot_Window {
 	}
 
 	/**
+	 * Updates that are on offer but could not be installed last time,
+	 * without any harm to the site: a download that failed, or WordPress
+	 * turning the update down. Kept so that the screen can say what is not
+	 * up to date, and why.
+	 *
+	 * @return array<string, array{name:string, type:string, to:string, status:string, reason:string, error:string, since:int}>
+	 */
+	public static function failing() {
+		$failing = TKAutopilot_State::get( self::FAILING_KEY, array() );
+		return is_array( $failing ) ? $failing : array();
+	}
+
+	/**
+	 * Put an update on hold, or back on hold after another failed try.
+	 *
+	 * The first failure in a window that held other updates as well earns
+	 * one more try the same night, as soon as those others are in. Every
+	 * other failure pushes the next try further out.
+	 *
 	 * @param array $item     Item.
 	 * @param array $problems Health problems it caused.
+	 * @param bool  $others   Whether other updates shared the window.
+	 * @return array The hold, plus "notify": whether this is the moment to tell the administrator.
 	 */
-	private static function hold( array $item, array $problems ) {
-		$held                 = self::held();
-		$held[ $item['key'] ] = array(
+	private static function hold( array $item, array $problems, $others ) {
+		$held = self::held();
+		$key  = $item['key'];
+		$now  = time();
+		$prev = ( isset( $held[ $key ] ) && $held[ $key ]['to'] === $item['to'] ) ? $held[ $key ] : null;
+
+		$attempts = $prev ? ( isset( $prev['attempts'] ) ? (int) $prev['attempts'] : 1 ) + 1 : 1;
+		$retry_at = ( 1 === $attempts && $others ) ? $now : $now + self::retry_delay( $attempts );
+		$told     = $prev && ! empty( $prev['notified'] );
+		$notify   = $retry_at > $now && ! $told;
+
+		$held[ $key ] = array(
 			'name'     => $item['name'],
 			'type'     => $item['type'],
 			'from'     => $item['from'],
 			'to'       => $item['to'],
-			'since'    => time(),
+			'since'    => $prev ? (int) $prev['since'] : $now,
 			'problems' => $problems,
+			'attempts' => $attempts,
+			'retry_at' => $retry_at,
+			'notified' => $told || $notify,
 		);
 		TKAutopilot_State::set( self::HELD_KEY, $held );
+
+		return $held[ $key ] + array( 'notify' => $notify );
+	}
+
+	/**
+	 * How long a held update waits for its next try: a week, a week, two
+	 * weeks, then four. Often enough to notice that whatever stood in its
+	 * way has gone; rarely enough that a version which is simply broken
+	 * does not cost the site a maintenance page every night.
+	 *
+	 * @param int $attempts Tries so far, the failed one included.
+	 */
+	private static function retry_delay( $attempts ) {
+		if ( $attempts <= 2 ) {
+			return WEEK_IN_SECONDS;
+		}
+		return ( 3 === $attempts ? 2 : 4 ) * WEEK_IN_SECONDS;
+	}
+
+	/**
+	 * When a held update is next tried.
+	 *
+	 * @param array $hold Entry from held().
+	 * @return int Unix time.
+	 */
+	public static function retry_time( array $hold ) {
+		if ( isset( $hold['retry_at'] ) ) {
+			return (int) $hold['retry_at'];
+		}
+		// Held by a version of this plugin that kept no schedule.
+		return ( isset( $hold['since'] ) ? (int) $hold['since'] : 0 ) + WEEK_IN_SECONDS;
+	}
+
+	/**
+	 * @param array $hold Entry from held().
+	 */
+	public static function retry_due( array $hold ) {
+		return time() >= self::retry_time( $hold );
+	}
+
+	/**
+	 * How many held updates are due for another try.
+	 */
+	private static function due_retries() {
+		$due = 0;
+		foreach ( self::held() as $hold ) {
+			if ( self::retry_due( $hold ) ) {
+				++$due;
+			}
+		}
+		return $due;
+	}
+
+	/**
+	 * Forget holds that no longer hold anything back: the update was
+	 * installed by hand, was withdrawn, or has been replaced by a newer
+	 * version (which is tried as the fresh update it is).
+	 *
+	 * @param array<string,string> $offered Key => version on offer, from TKAutopilot_Pending::collect().
+	 */
+	private static function prune_held( array $offered ) {
+		$held    = self::held();
+		$changed = false;
+		foreach ( $held as $key => $hold ) {
+			if ( ! isset( $offered[ $key ] ) || $offered[ $key ] !== $hold['to'] ) {
+				unset( $held[ $key ] );
+				$changed = true;
+			}
+		}
+		if ( $changed ) {
+			TKAutopilot_State::set( self::HELD_KEY, $held );
+		}
+
+		// The same goes for what merely failed to install.
+		$failing = self::failing();
+		$kept    = array_intersect_key( $failing, $offered );
+		if ( $kept !== $failing ) {
+			TKAutopilot_State::set( self::FAILING_KEY, $kept );
+		}
+	}
+
+	/**
+	 * Count a run that stopped while this update was being applied or
+	 * checked.
+	 *
+	 * @param array $item Item.
+	 * @return bool Whether it has now happened often enough to hold the update.
+	 */
+	private static function count_interruption( array $item ) {
+		$cut = (array) TKAutopilot_State::get( 'interrupt_streak', array() );
+		$n   = ( isset( $cut[ $item['key'] ] ) ? (int) $cut[ $item['key'] ] : 0 ) + 1;
+
+		// Once held, stay one short of the limit: if the next try is cut
+		// short as well, it goes straight back on hold.
+		$cut[ $item['key'] ] = min( $n, self::INTERRUPT_LIMIT - 1 );
+		TKAutopilot_State::set( 'interrupt_streak', $cut );
+
+		return $n >= self::INTERRUPT_LIMIT;
 	}
 
 	/**

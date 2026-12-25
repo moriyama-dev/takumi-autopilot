@@ -205,17 +205,28 @@ class TKAutopilot_Jobs {
 	 * changes nothing and looks exactly like a lost lock. Reading the token
 	 * back settles it. The claim is the critical section, not this, so a
 	 * read-then-compare here races with nothing.
+	 *
+	 * A step that may legitimately stay silent for minutes - downloading and
+	 * unpacking WordPress itself, say - passes $ahead, which dates the
+	 * heartbeat that many seconds into the future. Until then nobody else can
+	 * take the job, so a worker that is slow is never mistaken for one that
+	 * is dead.
+	 *
+	 * @param int    $id    Job id.
+	 * @param string $token Lock token from claim().
+	 * @param int    $ahead Seconds the claim should stay valid without another heartbeat.
 	 */
-	public static function heartbeat( $id, $token ) {
+	public static function heartbeat( $id, $token, $ahead = 0 ) {
 		global $wpdb;
 
 		$table = self::table();
 		$now   = current_time( 'mysql', true );
+		$beat  = gmdate( 'Y-m-d H:i:s', time() + max( 0, (int) $ahead ) );
 
 		$affected = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names are built from $wpdb->prefix and constants.
 			$wpdb->prepare(
 				"UPDATE {$table} SET heartbeat = %s, updated_at = %s WHERE id = %d AND lock_token = %s", // phpcs:ignore WordPress.DB.PreparedSQL
-				$now,
+				$beat,
 				$now,
 				(int) $id,
 				$token
@@ -326,6 +337,24 @@ class TKAutopilot_Jobs {
 		}
 
 		return $cancelled;
+	}
+
+	/**
+	 * Whether a job that was handed over has been taken up by another
+	 * worker: it holds a claim, has moved on, or has ended.
+	 *
+	 * @param int $id        Job id.
+	 * @param int $processed The job's "processed" count at the hand-over.
+	 * @param int $handovers The job's "handovers" count at the hand-over.
+	 */
+	public static function picked_up( $id, $processed, $handovers ) {
+		$job = self::get( $id );
+		if ( ! self::is_open( $job ) ) {
+			return true;
+		}
+		return null !== $job->lock_token
+			|| (int) $job->processed !== (int) $processed
+			|| (int) $job->handovers !== (int) $handovers;
 	}
 
 	public static function is_open( $job ) {

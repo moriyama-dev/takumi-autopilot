@@ -228,6 +228,11 @@ class TKAutopilot_Restore_Point {
 			if ( ! $pk ) {
 				// No key to walk: one statement. MySQL does the work without
 				// passing rows through PHP, so memory stays flat either way.
+				//
+				// Emptied first, because this may be a second attempt: a
+				// process that died after the copy but before it was noted
+				// down would otherwise leave every row in the copy twice.
+				$wpdb->query( "DELETE FROM {$dest}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 				if ( false === $wpdb->query( "INSERT INTO {$dest} ( {$columns} ) SELECT {$columns} FROM {$src}" ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 					throw new RuntimeException( esc_html( 'copy_failed:' . $table . ':' . $wpdb->last_error ) );
 				}
@@ -240,6 +245,10 @@ class TKAutopilot_Restore_Point {
 
 			$upper = $wpdb->get_var( "SELECT `{$pk}` FROM {$src} WHERE {$where} ORDER BY `{$pk}` LIMIT 1 OFFSET " . ( self::ROWS_PER_CHUNK - 1 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 			$range = null === $upper ? $where : $where . $wpdb->prepare( " AND `{$pk}` <= %d", (int) $upper ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+			// The same precaution as above, for one range of the key: on a
+			// second attempt the rows may already be there, in part or in full.
+			$wpdb->query( "DELETE FROM {$dest} WHERE {$range}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 			if ( false === $wpdb->query( "INSERT INTO {$dest} ( {$columns} ) SELECT {$columns} FROM {$src} WHERE {$range}" ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 				throw new RuntimeException( esc_html( 'copy_failed:' . $table . ':' . $wpdb->last_error ) );
@@ -517,6 +526,17 @@ class TKAutopilot_Restore_Point {
 				$errors[] = 'move_back_failed:' . $p['live'];
 				// Put the live files back rather than leave nothing there.
 				rename( $trash . '/' . $i, $p['live'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			}
+		}
+
+		// A WordPress update that was cut short leaves its own maintenance
+		// file behind, and WordPress would keep every visitor out for ten
+		// more minutes on the strength of it. The update it belonged to has
+		// just been undone.
+		foreach ( $rp['paths'] as $p ) {
+			if ( wp_normalize_path( ABSPATH . WPINC ) === $p['live'] && is_file( ABSPATH . '.maintenance' ) ) {
+				@unlink( ABSPATH . '.maintenance' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink -- Nothing may be loaded from disk here; see the docblock.
+				break;
 			}
 		}
 

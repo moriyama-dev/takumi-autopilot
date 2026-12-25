@@ -104,12 +104,7 @@ class TKAutopilot_Notifier {
 				} else {
 					$lines[] = __( 'The site was put back to how it was before the update, but the check afterwards still found a problem. Please look at the site.', 'takumi-autopilot' );
 				}
-				$lines[] = sprintf(
-					/* translators: 1: plugin, theme or "WordPress", 2: version */
-					__( '%1$s %2$s is now on hold and will not be installed again. When a newer version comes out, it will be tried automatically.', 'takumi-autopilot' ),
-					self::item_name( $item ),
-					$item['to']
-				);
+				$lines = array_merge( $lines, self::hold_lines( $item, $context ) );
 				if ( ! empty( $context['reverted'] ) || ! empty( $context['untried'] ) ) {
 					$others  = array_merge( (array) $context['reverted'], (array) $context['untried'] );
 					$lines[] = ! empty( $context['retrying'] )
@@ -125,7 +120,9 @@ class TKAutopilot_Notifier {
 						);
 				}
 				$lines[] = '';
-				$lines[] = __( 'You do not need to do anything. To install the held version anyway, release it on the settings screen.', 'takumi-autopilot' );
+				$lines[] = self::is_second_try_pending( $context )
+					? __( 'You do not need to do anything.', 'takumi-autopilot' )
+					: __( 'You do not need to do anything. To have the held version tried again sooner, release it on the settings screen.', 'takumi-autopilot' );
 				if ( ! empty( $context['result']['error'] ) ) {
 					$lines[] = '';
 					$lines[] = __( 'Details from WordPress:', 'takumi-autopilot' );
@@ -157,12 +154,107 @@ class TKAutopilot_Notifier {
 				);
 
 			case 'expired_rolled_back':
+				$name  = isset( $context['item'] ) ? (string) $context['item'] : '';
+				$lines = array(
+					__( 'An update run stopped before it finished - usually because the server ended the process. To be safe, the site was put back to how it was before the run started.', 'takumi-autopilot' ),
+				);
+				if ( '' !== $name ) {
+					/* translators: %s: plugin, theme or "WordPress" */
+					$lines[] = sprintf( __( 'It stopped while %s was being updated.', 'takumi-autopilot' ), $name );
+				}
+				if ( '' !== $name && ! empty( $context['held'] ) ) {
+					$lines[] = sprintf(
+						/* translators: 1: plugin, theme or "WordPress", 2: date */
+						__( 'This has now happened more than once with %1$s, so that update is on hold until %2$s. The other updates go ahead without it.', 'takumi-autopilot' ),
+						$name,
+						wp_date( get_option( 'date_format' ), (int) $context['retry_at'] )
+					);
+				} elseif ( ! empty( $context['soon'] ) ) {
+					$lines[] = __( 'The run will be tried again within the hour.', 'takumi-autopilot' );
+				} else {
+					$lines[] = __( 'The updates will be tried again in the next run. If this keeps happening, the server may be stopping long requests; running WordPress cron from the server (or WP-CLI) avoids that.', 'takumi-autopilot' );
+				}
 				return array(
 					'title' => __( 'An update run was interrupted and undone', 'takumi-autopilot' ),
-					'lines' => array(
-						__( 'An update run stopped before it finished - usually because the server ended the process. To be safe, the site was put back to how it was before the run started.', 'takumi-autopilot' ),
-						__( 'The updates will be tried again in the next run. If this keeps happening, the server may be stopping long requests; running WordPress cron from the server (or WP-CLI) avoids that.', 'takumi-autopilot' ),
+					'lines' => $lines,
+				);
+
+			case 'check_failed':
+				$kinds = array(
+					'core'    => __( 'WordPress', 'takumi-autopilot' ),
+					'plugins' => __( 'plugins', 'takumi-autopilot' ),
+					'themes'  => __( 'themes', 'takumi-autopilot' ),
+				);
+				$what  = array();
+				foreach ( (array) ( isset( $context['failed'] ) ? $context['failed'] : array() ) as $kind ) {
+					$what[] = isset( $kinds[ $kind ] ) ? $kinds[ $kind ] : $kind;
+				}
+				$lines = array(
+					sprintf(
+						/* translators: %s: date and time */
+						__( 'Since %s, Takumi Autopilot has not been able to ask WordPress.org whether there are updates. Until it can, nothing is updated - and it will not pretend that everything is up to date.', 'takumi-autopilot' ),
+						wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), isset( $context['since'] ) ? (int) $context['since'] : time() )
 					),
+				);
+				if ( $what ) {
+					/* translators: %s: list such as "WordPress, plugins, themes" */
+					$lines[] = sprintf( __( 'The check that failed: %s.', 'takumi-autopilot' ), implode( ', ', $what ) );
+				}
+				if ( ! empty( $context['error'] ) ) {
+					$lines[] = __( 'Details from WordPress:', 'takumi-autopilot' );
+					$lines[] = $context['error'];
+				}
+				$lines[] = '';
+				$lines[] = __( 'It keeps trying several times a day. If this message comes back, the server is probably not allowed to connect to api.wordpress.org; your host can change that.', 'takumi-autopilot' );
+				return array(
+					'title' => __( 'Could not check for updates', 'takumi-autopilot' ),
+					'lines' => $lines,
+				);
+
+			case 'loopback_failed':
+				$lines = array(
+					sprintf(
+						/* translators: %s: site address */
+						__( 'Takumi Autopilot did not update the site, because the server could not open the site\'s own address (%s).', 'takumi-autopilot' ),
+						isset( $context['url'] ) ? $context['url'] : home_url( '/' )
+					),
+				);
+				if ( ! empty( $context['error'] ) ) {
+					$lines[] = __( 'Details from WordPress:', 'takumi-autopilot' );
+					$lines[] = $context['error'];
+				}
+				$lines[] = '';
+				$lines[] = __( 'Before and after every update, Takumi Autopilot loads a few pages of the site to see whether it still works. Without that it cannot tell a good update from one that broke the site, so it does not update at all. Visitors may well see the site normally.', 'takumi-autopilot' );
+				$lines[] = __( 'This is usually a firewall, a DNS setting or a password on the whole site. Ask your host to let the server make requests to its own address (loopback requests). Tools > Site Health shows the same problem.', 'takumi-autopilot' );
+				if ( ! empty( $context['items'] ) ) {
+					$lines[] = '';
+					/* translators: %s: list of names */
+					$lines[] = sprintf( __( 'Waiting to be updated: %s.', 'takumi-autopilot' ), implode( ', ', (array) $context['items'] ) );
+				}
+				return array(
+					'title' => __( 'The site cannot reach itself; updates are paused', 'takumi-autopilot' ),
+					'lines' => $lines,
+				);
+
+			case 'needs_you':
+				$lines = array(
+					__( 'These updates are available, but cannot be installed automatically:', 'takumi-autopilot' ),
+					'',
+				);
+				foreach ( (array) ( isset( $context['items'] ) ? $context['items'] : array() ) as $skipped ) {
+					$lines[] = '- ' . sprintf(
+						/* translators: 1: name, 2: version, 3: reason */
+						__( '%1$s %2$s: %3$s.', 'takumi-autopilot' ),
+						$skipped['name'],
+						$skipped['to'],
+						self::skip_text( $skipped['skip'] )
+					);
+				}
+				$lines[] = '';
+				$lines[] = __( 'Everything else is updated as usual. You will not be told about these again unless something changes.', 'takumi-autopilot' );
+				return array(
+					'title' => __( 'Some updates need you', 'takumi-autopilot' ),
+					'lines' => $lines,
 				);
 
 			case 'aborted':
@@ -219,6 +311,23 @@ class TKAutopilot_Notifier {
 				);
 
 			case 'item_failed':
+				if ( isset( $context['status'] ) && 'not_applied' === $context['status'] ) {
+					return array(
+						'title' => sprintf(
+							/* translators: %s: plugin, theme or "WordPress" */
+							__( '%s was not updated', 'takumi-autopilot' ),
+							$context['name']
+						),
+						'lines' => array(
+							sprintf(
+								/* translators: %s: plugin, theme or "WordPress" */
+								__( 'WordPress refused to install the update for %s. Nothing on the site was changed.', 'takumi-autopilot' ),
+								$context['name']
+							),
+							self::decline_text( isset( $context['reason'] ) ? $context['reason'] : '' ),
+						),
+					);
+				}
 				return array(
 					'title' => sprintf(
 						/* translators: %s: plugin, theme or "WordPress" */
@@ -244,7 +353,8 @@ class TKAutopilot_Notifier {
 							_n( 'Takumi Autopilot has not been able to run for %d day.', 'Takumi Autopilot has not been able to run for %d days.', (int) $context['days'], 'takumi-autopilot' ),
 							(int) $context['days']
 						),
-						__( 'Scheduled tasks in WordPress only run when someone visits the site, or when the server runs them. If the site has few visitors, ask your host to run WordPress cron every few minutes.', 'takumi-autopilot' ),
+						__( 'Takumi Autopilot is started by WordPress\'s scheduled tasks and, if those do not run, by the next visit to the site. Neither has happened: either nobody visited the site in that time, or the server cannot make requests to its own address.', 'takumi-autopilot' ),
+						__( 'To make it independent of visits, ask your host to call wp-cron.php every few minutes with a real cron job, or to run "wp takumi-autopilot run" once a day.', 'takumi-autopilot' ),
 					),
 				);
 
@@ -269,6 +379,110 @@ class TKAutopilot_Notifier {
 			'title' => $event,
 			'lines' => array(),
 		);
+	}
+
+	/**
+	 * What happens next to an update that was rolled back.
+	 *
+	 * @param array $item    The update.
+	 * @param array $context Event context.
+	 * @return string[]
+	 */
+	private static function hold_lines( array $item, array $context ) {
+		$name = self::item_name( $item );
+
+		if ( ! isset( $context['retry_at'] ) ) {
+			// Recorded by a version that kept no schedule for held updates.
+			return array(
+				sprintf(
+					/* translators: 1: plugin, theme or "WordPress", 2: version */
+					__( '%1$s %2$s is now on hold. When a newer version comes out, it will be tried automatically.', 'takumi-autopilot' ),
+					$name,
+					$item['to']
+				),
+			);
+		}
+
+		// The first failure in company: it may have been the company.
+		if ( self::is_second_try_pending( $context ) ) {
+			if ( ! empty( $context['retrying'] ) ) {
+				/* translators: 1: plugin, theme or "WordPress", 2: version */
+				$text = __( '%1$s %2$s has been set aside. Once the other updates are in, it gets a second try on its own, to rule out a coincidence.', 'takumi-autopilot' );
+			} else {
+				/* translators: 1: plugin, theme or "WordPress", 2: version */
+				$text = __( '%1$s %2$s has been set aside. In the next run it gets a second try on its own, to rule out a coincidence.', 'takumi-autopilot' );
+			}
+			return array( sprintf( $text, $name, $item['to'] ) );
+		}
+
+		$lines   = array();
+		$attempt = isset( $context['attempt'] ) ? (int) $context['attempt'] : 1;
+		if ( $attempt > 1 ) {
+			/* translators: %d: number of tries, 2 or more */
+			$lines[] = sprintf( __( 'This version has now been tried %d times, and each time it had to be undone.', 'takumi-autopilot' ), $attempt );
+		}
+		$lines[] = sprintf(
+			/* translators: 1: plugin, theme or "WordPress", 2: version, 3: date */
+			__( '%1$s %2$s is on hold until %3$s, when it will be tried again - whatever stood in its way may have changed by then. If a newer version comes out first, that one is installed instead.', 'takumi-autopilot' ),
+			$name,
+			$item['to'],
+			wp_date( get_option( 'date_format' ), (int) $context['retry_at'] )
+		);
+		return $lines;
+	}
+
+	/**
+	 * Whether the rolled-back update is about to get its second try, as
+	 * opposed to being on hold until a date. Mirrors the rule in
+	 * TKAutopilot_Window::hold().
+	 *
+	 * @param array $context Event context.
+	 */
+	private static function is_second_try_pending( array $context ) {
+		$attempt = isset( $context['attempt'] ) ? (int) $context['attempt'] : 1;
+		return isset( $context['retry_at'] ) && $attempt <= 1 && ( ! empty( $context['reverted'] ) || ! empty( $context['untried'] ) );
+	}
+
+	/**
+	 * Why an update cannot be installed without a person.
+	 *
+	 * @param string $skip One of the TKAutopilot_Pending::SKIP_* reasons.
+	 */
+	public static function skip_text( $skip ) {
+		switch ( $skip ) {
+			case TKAutopilot_Pending::SKIP_VCS:
+				return __( 'it is under version control (Git or similar), so updating it would overwrite your working copy', 'takumi-autopilot' );
+			case TKAutopilot_Pending::SKIP_REQUIREMENTS:
+				return __( 'the new version needs a newer WordPress, PHP or database than this site has', 'takumi-autopilot' );
+			case TKAutopilot_Pending::SKIP_NO_PACKAGE:
+				return __( 'its update server offers no download for this site - usually a licence that has expired or has not been entered', 'takumi-autopilot' );
+			case TKAutopilot_Pending::SKIP_READ_ONLY:
+				return __( 'WordPress may not write to the folder it is in without FTP details - ask your host to let PHP write there', 'takumi-autopilot' );
+		}
+		return $skip;
+	}
+
+	/**
+	 * Why WordPress's updater turned an update down.
+	 *
+	 * @param string $reason Reason code from TKAutopilot_Window::why_declined().
+	 */
+	public static function decline_text( $reason ) {
+		switch ( $reason ) {
+			case 'updater_disabled':
+				return __( 'Automatic updates are switched off on this site, in wp-config.php or by another plugin.', 'takumi-autopilot' );
+			case 'filesystem':
+				return __( 'WordPress cannot write to the folder this update goes into without FTP details. Ask your host to let PHP write to the WordPress folders.', 'takumi-autopilot' );
+			case 'vcs':
+				return __( 'The folder is under version control (Git or similar), and WordPress does not overwrite a working copy.', 'takumi-autopilot' );
+			case 'filter':
+				return __( 'Another plugin, or the host, forbids automatic updates for it.', 'takumi-autopilot' );
+			case 'requirements':
+				return __( 'The new version needs a newer PHP or database than this server has.', 'takumi-autopilot' );
+			case 'locked':
+				return __( 'Another update was running at the same moment. It will be tried again in the next run.', 'takumi-autopilot' );
+		}
+		return __( 'WordPress gave no reason. It will be tried again in the next run.', 'takumi-autopilot' );
 	}
 
 	/**
@@ -335,6 +549,10 @@ class TKAutopilot_Notifier {
 				return __( 'asks for a database update', 'takumi-autopilot' );
 			case 'database_not_upgraded':
 				return __( 'the database could not be updated for the new version', 'takumi-autopilot' );
+			case 'interrupted':
+				return __( 'the update did not finish, more than once', 'takumi-autopilot' );
+			case 'exception':
+				return __( 'the update stopped with a PHP error', 'takumi-autopilot' );
 		}
 		return $reason;
 	}
@@ -350,10 +568,20 @@ class TKAutopilot_Notifier {
 			case 'multisite':
 				return __( 'This is a multisite network, which is not supported yet.', 'takumi-autopilot' );
 			case 'file_mods':
+				if ( isset( $data['by'] ) && 'filter' === $data['by'] ) {
+					return __( 'A plugin or the host has switched off file changes on this site (the file_mod_allowed filter), so WordPress may not update anything.', 'takumi-autopilot' );
+				}
 				return __( 'DISALLOW_FILE_MODS is set in wp-config.php, so WordPress may not change files at all.', 'takumi-autopilot' );
 			case 'updater_disabled':
+				if ( isset( $data['by'] ) && 'filter' === $data['by'] ) {
+					return __( 'A plugin or the host has switched off automatic updates on this site (the automatic_updater_disabled filter). Takumi Autopilot respects that decision. Look for a plugin or a must-use plugin that disables updates.', 'takumi-autopilot' );
+				}
 				return __( 'AUTOMATIC_UPDATER_DISABLED is set in wp-config.php. Takumi Autopilot respects that decision. Remove it to let Takumi Autopilot update the site.', 'takumi-autopilot' );
 			case 'filesystem_method':
+				if ( ! empty( $data['paths'] ) ) {
+					/* translators: %s: folder paths */
+					return sprintf( __( 'WordPress cannot write to %s directly and would ask for FTP details, which an unattended update cannot answer. Ask your host to let PHP write to the WordPress folders.', 'takumi-autopilot' ), implode( ', ', (array) $data['paths'] ) );
+				}
 				return __( 'WordPress cannot write files directly and would ask for FTP details, which an unattended update cannot answer. Ask your host to let PHP write to the WordPress folder.', 'takumi-autopilot' );
 			case 'work_dir':
 				/* translators: %s: folder path */

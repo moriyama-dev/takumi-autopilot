@@ -29,7 +29,7 @@ if ( $tkautopilot_tables ) {
 	$wpdb->query( 'SET FOREIGN_KEY_CHECKS = 1' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 }
 
-foreach ( array( 'tkautopilot_settings', 'tkautopilot_db_version', 'tkautopilot_last_tick', 'tkautopilot_loopback_ok' ) as $tkautopilot_option ) {
+foreach ( array( 'tkautopilot_settings', 'tkautopilot_db_version', 'tkautopilot_last_tick', 'tkautopilot_last_kick', 'tkautopilot_loopback_ok' ) as $tkautopilot_option ) {
 	delete_option( $tkautopilot_option );
 }
 

@@ -40,6 +40,11 @@ class TKAutopilot_CLI {
 	public function run( $args, $assoc_args ) {
 		TKAutopilot_Runner::set_inline( true );
 
+		// A site updated from the server's cron with this command may never
+		// see the hourly tick. That is not a scheduler that has stopped, and
+		// must not be reported as one.
+		update_option( TKAutopilot_Scheduler::OPTION_LAST_TICK, time(), true );
+
 		$open = TKAutopilot_Window::open_job();
 		$job  = $open ? (int) $open->id : TKAutopilot_Window::start( 'cli' );
 		if ( ! $job ) {
@@ -88,7 +93,10 @@ class TKAutopilot_CLI {
 	 * @subcommand check
 	 */
 	public function check() {
-		TKAutopilot_Pending::refresh();
+		$refresh = TKAutopilot_Pending::refresh();
+		if ( ! $refresh['ok'] ) {
+			WP_CLI::warning( 'Could not ask WordPress.org for updates (' . implode( ', ', $refresh['failed'] ) . '): ' . $refresh['error'] . ' The list below may be out of date.' );
+		}
 		$pending = TKAutopilot_Pending::collect();
 
 		$rows = array();
@@ -139,7 +147,7 @@ class TKAutopilot_CLI {
 		WP_CLI\Utils\format_items( 'table', $rows, array( 'page', 'code', 'marker', 'seconds', 'error' ) );
 
 		$problems = TKAutopilot_Health::baseline_problems( $baseline );
-		if ( ! $preflight['ok'] || $problems ) {
+		if ( ! $refresh['ok'] || ! $preflight['ok'] || $problems ) {
 			WP_CLI::error( 'This site would not be updated right now.' );
 		}
 		WP_CLI::success( 'Ready.' );
@@ -154,17 +162,101 @@ class TKAutopilot_CLI {
 		$rows = array();
 		foreach ( TKAutopilot_Window::held() as $key => $h ) {
 			$rows[] = array(
-				'key'   => $key,
-				'name'  => $h['name'],
-				'held'  => $h['to'],
-				'since' => wp_date( 'Y-m-d H:i', (int) $h['since'] ),
+				'key'      => $key,
+				'name'     => $h['name'],
+				'held'     => $h['to'],
+				'since'    => wp_date( 'Y-m-d H:i', (int) $h['since'] ),
+				'tries'    => isset( $h['attempts'] ) ? (int) $h['attempts'] : 1,
+				'next_try' => wp_date( 'Y-m-d H:i', TKAutopilot_Window::retry_time( $h ) ),
 			);
 		}
 		if ( ! $rows ) {
 			WP_CLI::log( 'Nothing is on hold.' );
 			return;
 		}
-		WP_CLI\Utils\format_items( 'table', $rows, array( 'key', 'name', 'held', 'since' ) );
+		WP_CLI\Utils\format_items( 'table', $rows, array( 'key', 'name', 'held', 'since', 'tries', 'next_try' ) );
+	}
+
+	/**
+	 * Show whether updates are running, and what is not up to date and why.
+	 *
+	 * Changes nothing and does not contact WordPress.org; it reports what
+	 * the last run found.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp takumi-autopilot status
+	 *
+	 * @subcommand status
+	 */
+	public function status() {
+		$tick    = (int) get_option( TKAutopilot_Scheduler::OPTION_LAST_TICK, 0 );
+		$checked = (int) TKAutopilot_State::get( 'last_checked', 0 );
+		$success = (int) TKAutopilot_State::get( 'last_success', 0 );
+		$unknown = (int) TKAutopilot_State::get( 'check_failing_since', 0 );
+		$gate    = TKAutopilot_State::get( 'last_gate' );
+		$when    = function ( $time ) {
+			return $time ? wp_date( 'Y-m-d H:i', $time ) : 'never';
+		};
+
+		$paused = is_array( $gate ) && isset( $gate['ok'] ) && ! $gate['ok'];
+		$rows   = array(
+			array(
+				'what'  => 'Automatic updates',
+				'value' => ! TKAutopilot_Settings::enabled() ? 'off' : ( $paused ? 'paused (see "wp takumi-autopilot check")' : 'on' ),
+			),
+			array(
+				'what'  => 'Scheduler last ran',
+				'value' => $when( $tick ) . ( 'catch-up' === TKAutopilot_State::get( 'tick_source' ) ? ' (started by a visit; WP-Cron is not running)' : '' ),
+			),
+			array(
+				'what'  => 'Last checked for updates',
+				'value' => $when( $checked ) . ( $unknown ? ' (WordPress.org unreachable since ' . $when( $unknown ) . ')' : '' ),
+			),
+			array(
+				'what'  => 'Last completed run',
+				'value' => $when( $success ),
+			),
+			array(
+				'what'  => 'Next run',
+				'value' => $when( TKAutopilot_Scheduler::next_due() ),
+			),
+		);
+		WP_CLI\Utils\format_items( 'table', $rows, array( 'what', 'value' ) );
+
+		$rows = array();
+		foreach ( TKAutopilot_Window::held() as $h ) {
+			$rows[] = array(
+				'name'   => $h['name'],
+				'to'     => $h['to'],
+				'status' => 'on hold',
+				'detail' => 'rolled back ' . ( isset( $h['attempts'] ) ? (int) $h['attempts'] : 1 ) . 'x; next try ' . $when( TKAutopilot_Window::retry_time( $h ) ),
+			);
+		}
+		foreach ( (array) TKAutopilot_State::get( 'last_skipped', array() ) as $item ) {
+			if ( in_array( $item['skip'], TKAutopilot_Pending::needs_a_person(), true ) ) {
+				$rows[] = array(
+					'name'   => $item['name'],
+					'to'     => $item['to'],
+					'status' => 'needs you',
+					'detail' => TKAutopilot_Notifier::skip_text( $item['skip'] ),
+				);
+			}
+		}
+		foreach ( TKAutopilot_Window::failing() as $item ) {
+			$rows[] = array(
+				'name'   => $item['name'],
+				'to'     => 'translation' === $item['type'] ? '' : $item['to'],
+				'status' => 'failing since ' . $when( (int) $item['since'] ),
+				'detail' => 'not_applied' === $item['status'] ? TKAutopilot_Notifier::decline_text( $item['reason'] ) : $item['error'],
+			);
+		}
+
+		if ( $rows ) {
+			WP_CLI\Utils\format_items( 'table', $rows, array( 'name', 'to', 'status', 'detail' ) );
+		} else {
+			WP_CLI::log( 'Nothing is waiting: every update found so far has been installed.' );
+		}
 	}
 
 	/**

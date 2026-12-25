@@ -356,6 +356,26 @@ class TKAutopilot_Health {
 	}
 
 	/**
+	 * Whether not a single page answered - which says something about the
+	 * server's route to its own address, not about the site.
+	 *
+	 * @param array $results From probe().
+	 * @return string|null The first error message when nothing answered, otherwise null.
+	 */
+	public static function unreachable( array $results ) {
+		$error = null;
+		foreach ( $results as $result ) {
+			if ( 0 !== (int) $result['code'] ) {
+				return null;
+			}
+			if ( null === $error ) {
+				$error = (string) $result['error'];
+			}
+		}
+		return $error;
+	}
+
+	/**
 	 * Judge a whole probe.
 	 *
 	 * @param array      $results  From probe().

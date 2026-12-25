@@ -145,6 +145,44 @@ class TKAutopilot_State {
 	}
 
 	/**
+	 * Take a lock that only one request can hold.
+	 *
+	 * The primary key decides: of two requests that insert the same name at
+	 * the same moment, MySQL lets exactly one succeed. A lock whose holder
+	 * died is dropped once it is older than $ttl.
+	 *
+	 * Kept in this table rather than in wp_options for the reason given at
+	 * the top of this file: a rollback would bring back a lock that had
+	 * already been released.
+	 *
+	 * @param string $name Lock name.
+	 * @param int    $ttl  Seconds after which an unreleased lock is ignored.
+	 * @return bool Whether the lock was taken. Release it with delete().
+	 */
+	public static function acquire( $name, $ttl ) {
+		global $wpdb;
+
+		$table = self::table();
+
+		$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names are built from $wpdb->prefix and constants.
+			$wpdb->prepare(
+				"DELETE FROM {$table} WHERE name = %s AND updated_at < %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is built from $wpdb->prefix.
+				$name,
+				gmdate( 'Y-m-d H:i:s', time() - (int) $ttl )
+			)
+		);
+
+		return 1 === (int) $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names are built from $wpdb->prefix and constants.
+			$wpdb->prepare(
+				"INSERT IGNORE INTO {$table} ( name, value, updated_at ) VALUES ( %s, %s, %s )", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is built from $wpdb->prefix.
+				$name,
+				'1',
+				current_time( 'mysql', true )
+			)
+		);
+	}
+
+	/**
 	 * Add a line to the activity log shown on the settings screen.
 	 *
 	 * @param string $level   One of the LEVEL_* constants.

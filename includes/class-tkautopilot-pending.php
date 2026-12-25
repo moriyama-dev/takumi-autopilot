@@ -19,6 +19,45 @@ class TKAutopilot_Pending {
 	const SKIP_HELD         = 'held';
 	const SKIP_VCS          = 'vcs';
 	const SKIP_REQUIREMENTS = 'requirements';
+	const SKIP_NO_PACKAGE   = 'no_package';
+	const SKIP_READ_ONLY    = 'read_only';
+
+	/** Seconds WordPress.org gets to answer an update check. */
+	const CHECK_TIMEOUT = 30;
+
+	/**
+	 * The reasons for skipping an update that only a person can remove.
+	 * (The others take care of themselves: a held update is tried again,
+	 * and this plugin is updated by WordPress.)
+	 *
+	 * @return string[]
+	 */
+	public static function needs_a_person() {
+		return array( self::SKIP_VCS, self::SKIP_REQUIREMENTS, self::SKIP_NO_PACKAGE, self::SKIP_READ_ONLY );
+	}
+
+	/**
+	 * Whether WordPress would write into a folder without asking for FTP
+	 * details. It asks itself the same before every update, and when the
+	 * answer is no it skips the update without a word.
+	 *
+	 * Asked per folder, so that a WordPress folder the host keeps read-only
+	 * costs the site its core updates and nothing else: plugins, themes and
+	 * translations in a writable wp-content are still updated.
+	 *
+	 * @param string $context Folder the update goes into.
+	 * @param bool   $relaxed Whether files owned by another user are acceptable.
+	 */
+	private static function can_write( $context, $relaxed = false ) {
+		static $known = array();
+
+		$key = $context . '|' . (int) $relaxed;
+		if ( ! isset( $known[ $key ] ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+			$known[ $key ] = 'direct' === get_filesystem_method( array(), $context, $relaxed );
+		}
+		return $known[ $key ];
+	}
 
 	public static function load_admin_includes() {
 		require_once ABSPATH . 'wp-admin/includes/admin.php';
@@ -28,31 +67,134 @@ class TKAutopilot_Pending {
 
 	/**
 	 * Ask WordPress.org what is new, now rather than whenever the twelve-hour
-	 * cache happens to expire.
+	 * cache happens to expire - and find out whether it answered.
+	 *
+	 * WordPress's own check functions return nothing, and a check that failed
+	 * leaves the same empty list behind as a site with nothing to update. A
+	 * server that cannot reach WordPress.org would then look fully up to date
+	 * for ever. So the requests are watched as they go out.
+	 *
+	 * Two things are pinned for the length of the check, so that it behaves
+	 * the same whether WP-Cron, WP-CLI or the settings screen started it:
+	 *
+	 *   - WordPress is told this is not a cron request. During cron,
+	 *     wp_version_check() goes on to start WordPress's own background
+	 *     updater, which has no business running inside this window.
+	 *   - The requests get the timeout WordPress uses in the background.
+	 *     Outside cron it allows about three seconds, and a slow answer would
+	 *     count as no updates.
+	 *
+	 * @return array{ok:bool, failed:string[], error:string}
 	 */
 	public static function refresh() {
 		self::load_admin_includes();
 
-		wp_clean_update_cache();
-		wp_version_check( array(), true );
-		wp_update_plugins();
-		wp_update_themes();
+		$seen   = array();
+		$errors = array();
+
+		$watch = function ( $response, $context, $transport, $args, $url ) use ( &$seen, &$errors ) {
+			$kind = self::check_kind( $url );
+			if ( 'response' !== $context || '' === $kind ) {
+				return;
+			}
+			if ( ! is_wp_error( $response ) && 200 === (int) wp_remote_retrieve_response_code( $response ) ) {
+				// WordPress tries plain HTTP when HTTPS fails; one answer is enough.
+				$seen[ $kind ] = true;
+				unset( $errors[ $kind ] );
+			} elseif ( empty( $seen[ $kind ] ) ) {
+				$seen[ $kind ]   = false;
+				$errors[ $kind ] = is_wp_error( $response )
+					? $response->get_error_message()
+					: 'HTTP ' . (int) wp_remote_retrieve_response_code( $response );
+			}
+		};
+
+		$patience = function ( $args, $url ) {
+			if ( '' !== self::check_kind( $url ) && ( ! isset( $args['timeout'] ) || $args['timeout'] < self::CHECK_TIMEOUT ) ) {
+				$args['timeout'] = self::CHECK_TIMEOUT;
+			}
+			return $args;
+		};
+
+		add_action( 'http_api_debug', $watch, 10, 5 ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core hook.
+		add_filter( 'http_request_args', $patience, 10, 2 );
+		add_filter( 'wp_doing_cron', '__return_false', PHP_INT_MAX );
+
+		try {
+			wp_clean_update_cache();
+			wp_version_check( array(), true );
+			wp_update_plugins();
+			wp_update_themes();
+		} finally {
+			remove_action( 'http_api_debug', $watch, 10 );
+			remove_filter( 'http_request_args', $patience, 10 );
+			remove_filter( 'wp_doing_cron', '__return_false', PHP_INT_MAX );
+		}
+
+		// Only a request that was seen to fail counts. A check nobody saw go
+		// out was answered by something else on the site, and there is no
+		// evidence here that it went wrong.
+		$failed = array_keys( $errors );
+
+		return array(
+			'ok'     => ! $failed,
+			'failed' => $failed,
+			'error'  => $failed ? (string) reset( $errors ) : '',
+		);
+	}
+
+	/**
+	 * Which update check a URL belongs to: "core", "plugins", "themes", or ''
+	 * for any other request.
+	 *
+	 * @param string $url Request URL.
+	 */
+	private static function check_kind( $url ) {
+		if ( 'api.wordpress.org' !== wp_parse_url( (string) $url, PHP_URL_HOST ) ) {
+			return '';
+		}
+		$path = (string) wp_parse_url( (string) $url, PHP_URL_PATH );
+		if ( 0 === strpos( $path, '/core/version-check/' ) ) {
+			return 'core';
+		}
+		if ( 0 === strpos( $path, '/plugins/update-check/' ) ) {
+			return 'plugins';
+		}
+		if ( 0 === strpos( $path, '/themes/update-check/' ) ) {
+			return 'themes';
+		}
+		return '';
 	}
 
 	/**
 	 * Everything that has an update, and everything that was left out and why.
 	 *
-	 * @return array{items:array, skipped:array}
+	 * An update on hold is left out until its next try is due. Updates that
+	 * are due for another try are not mixed with fresh ones: a rollback undoes
+	 * everything applied in the same window, so a version that has already
+	 * broken the site once gets a window to itself, after the fresh updates
+	 * are safely in.
+	 *
+	 * @param bool $held_only Collect only the held updates that are due for another try.
+	 * @return array{items:array, skipped:array, offered:array<string,string>, is_retry:bool}
 	 */
-	public static function collect() {
+	public static function collect( $held_only = false ) {
 		self::load_admin_includes();
 
 		$items   = array();
 		$skipped = array();
+		$retries = array();
+		$offered = array();
 		$held    = TKAutopilot_Window::held();
 
-		$add = function ( array $item ) use ( &$items, &$skipped, $held ) {
+		$add = function ( array $item ) use ( &$items, &$skipped, &$retries, &$offered, $held ) {
+			$offered[ $item['key'] ] = $item['to'];
+
 			if ( isset( $held[ $item['key'] ] ) && $held[ $item['key'] ]['to'] === $item['to'] ) {
+				if ( empty( $item['skip'] ) && TKAutopilot_Window::retry_due( $held[ $item['key'] ] ) ) {
+					$retries[] = $item;
+					return;
+				}
 				$item['skip'] = self::SKIP_HELD;
 				$skipped[]    = $item;
 				return;
@@ -81,6 +223,8 @@ class TKAutopilot_Pending {
 				$item['skip'] = self::SKIP_REQUIREMENTS;
 			} elseif ( self::is_vcs( ABSPATH ) ) {
 				$item['skip'] = self::SKIP_VCS;
+			} elseif ( ! self::can_write( ABSPATH, isset( $core->new_files ) && ! $core->new_files ) ) {
+				$item['skip'] = self::SKIP_READ_ONLY;
 			}
 			$add( $item );
 		}
@@ -106,10 +250,16 @@ class TKAutopilot_Pending {
 					// auto-updater updates this plugin instead (see
 					// TKAutopilot_Scheduler::filter_auto_update_plugin()).
 					$item['skip'] = self::SKIP_SELF;
+				} elseif ( empty( $offer->package ) ) {
+					// An update is announced but there is nothing to download:
+					// typically a paid plugin whose licence is not active here.
+					$item['skip'] = self::SKIP_NO_PACKAGE;
 				} elseif ( ! empty( $offer->requires_php ) && ! is_php_version_compatible( $offer->requires_php ) ) {
 					$item['skip'] = self::SKIP_REQUIREMENTS;
 				} elseif ( self::is_vcs( dirname( WP_PLUGIN_DIR . '/' . $file ) ) && false !== strpos( $file, '/' ) ) {
 					$item['skip'] = self::SKIP_VCS;
+				} elseif ( ! self::can_write( WP_PLUGIN_DIR ) ) {
+					$item['skip'] = self::SKIP_READ_ONLY;
 				}
 				$add( $item );
 			}
@@ -131,10 +281,14 @@ class TKAutopilot_Pending {
 					'from' => $theme->get( 'Version' ),
 					'to'   => isset( $offer['new_version'] ) ? (string) $offer['new_version'] : '',
 				);
-				if ( ! empty( $offer['requires_php'] ) && ! is_php_version_compatible( $offer['requires_php'] ) ) {
+				if ( empty( $offer['package'] ) ) {
+					$item['skip'] = self::SKIP_NO_PACKAGE;
+				} elseif ( ! empty( $offer['requires_php'] ) && ! is_php_version_compatible( $offer['requires_php'] ) ) {
 					$item['skip'] = self::SKIP_REQUIREMENTS;
 				} elseif ( self::is_vcs( $theme->get_stylesheet_directory() ) ) {
 					$item['skip'] = self::SKIP_VCS;
+				} elseif ( ! self::can_write( get_theme_root( $stylesheet ) ) ) {
+					$item['skip'] = self::SKIP_READ_ONLY;
 				}
 				$add( $item );
 			}
@@ -158,9 +312,22 @@ class TKAutopilot_Pending {
 			);
 		}
 
+		$is_retry = false;
+		if ( $held_only || ! $items ) {
+			$is_retry = (bool) $retries;
+			$items    = $retries;
+		} else {
+			foreach ( $retries as $item ) {
+				$item['skip'] = self::SKIP_HELD;
+				$skipped[]    = $item;
+			}
+		}
+
 		return array(
-			'items'   => $items,
-			'skipped' => $skipped,
+			'items'    => $items,
+			'skipped'  => $skipped,
+			'offered'  => $offered,
+			'is_retry' => $is_retry,
 		);
 	}
 

@@ -38,15 +38,51 @@ class TKAutopilot_Preflight {
 
 		$checks['multisite'] = is_multisite() ? self::fail() : self::pass();
 
-		$checks['file_mods'] = ( defined( 'DISALLOW_FILE_MODS' ) && DISALLOW_FILE_MODS ) ? self::fail() : self::pass();
+		// Both switches below can be thrown in wp-config.php or by a filter
+		// (a host's must-use plugin, a "disable updates" plugin). WordPress's
+		// updater obeys either, and would then simply do nothing - which is
+		// how updates stop without anybody being told. So ask the same
+		// questions it asks, and say which switch it was.
+		if ( defined( 'DISALLOW_FILE_MODS' ) && DISALLOW_FILE_MODS ) {
+			$checks['file_mods'] = self::fail( array( 'by' => 'constant' ) );
+		} elseif ( ! wp_is_file_mod_allowed( 'automatic_updater' ) ) {
+			$checks['file_mods'] = self::fail( array( 'by' => 'filter' ) );
+		} else {
+			$checks['file_mods'] = self::pass();
+		}
 
 		// A site owner (or host) who switched WordPress's updater off on
 		// purpose has made a decision this plugin should not overrule.
-		$checks['updater_disabled'] = ( defined( 'AUTOMATIC_UPDATER_DISABLED' ) && AUTOMATIC_UPDATER_DISABLED ) ? self::fail() : self::pass();
+		if ( defined( 'AUTOMATIC_UPDATER_DISABLED' ) && AUTOMATIC_UPDATER_DISABLED ) {
+			$checks['updater_disabled'] = self::fail( array( 'by' => 'constant' ) );
+		} elseif ( apply_filters( 'automatic_updater_disabled', false ) ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core hook.
+			$checks['updater_disabled'] = self::fail( array( 'by' => 'filter' ) );
+		} else {
+			$checks['updater_disabled'] = self::pass();
+		}
 
+		// WordPress asks this once for each folder an update goes into, and
+		// quietly skips the update when the answer is no. A wp-content that
+		// PHP may write to says nothing about the WordPress folder itself,
+		// which some hosts keep read-only.
 		require_once ABSPATH . 'wp-admin/includes/file.php';
-		$method                       = get_filesystem_method( array(), WP_CONTENT_DIR );
-		$checks['filesystem_method'] = 'direct' === $method ? self::pass() : self::fail( array( 'method' => $method ) );
+		$method  = 'direct';
+		$blocked = array();
+		foreach ( self::update_contexts( $items ) as $context => $relaxed ) {
+			$found = get_filesystem_method( array(), $context, $relaxed );
+			if ( 'direct' !== $found ) {
+				$method    = $found;
+				$blocked[] = $context;
+			}
+		}
+		$checks['filesystem_method'] = $blocked
+			? self::fail(
+				array(
+					'method' => $method,
+					'paths'  => $blocked,
+				)
+			)
+			: self::pass();
 
 		$work                = TKAutopilot_Guard::ensure_work_dir();
 		$checks['work_dir'] = $work ? self::pass() : self::fail( array( 'path' => TKAutopilot_Guard::work_dir() ) );
@@ -91,6 +127,36 @@ class TKAutopilot_Preflight {
 			'status' => self::FAIL,
 			'data'   => $data,
 		);
+	}
+
+	/**
+	 * The folders WordPress's updater wants write access to for these
+	 * items - the same ones WP_Automatic_Updater::update() passes on.
+	 *
+	 * @param array $items Items.
+	 * @return array<string, bool> Folder => whether files owned by another user are acceptable.
+	 */
+	private static function update_contexts( array $items ) {
+		$contexts = array( WP_CONTENT_DIR => false );
+
+		foreach ( $items as $item ) {
+			switch ( $item['type'] ) {
+				case 'core':
+					// WordPress is less strict about ownership when a core
+					// update adds no new files.
+					$offer               = TKAutopilot_Pending::offer( $item );
+					$contexts[ ABSPATH ] = $offer && isset( $offer->new_files ) && ! $offer->new_files;
+					break;
+				case 'plugin':
+					$contexts[ WP_PLUGIN_DIR ] = false;
+					break;
+				case 'theme':
+					$contexts[ get_theme_root( $item['id'] ) ] = false;
+					break;
+			}
+		}
+
+		return $contexts;
 	}
 
 	/**

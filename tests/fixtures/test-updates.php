@@ -15,9 +15,52 @@ function tkap_test_offered() {
 	return is_array( $offered ) ? $offered : array( 'tkap-good', 'tkap-broken', 'tkap-adminbreak' );
 }
 
+/**
+ * The tkap_test_nopackage option lists fixtures whose update is announced
+ * without a download, as a paid plugin does when its licence has lapsed.
+ */
 function tkap_test_package( $slug ) {
+	if ( in_array( $slug, (array) get_option( 'tkap_test_nopackage', array() ), true ) ) {
+		return '';
+	}
 	return home_url( '/wp-content/tkap-packages/' . $slug . '-2.0.0.zip' );
 }
+
+// Switches for the tests of what happens when the server is in the way.
+// Each is an option, so that a test can set it for web requests and WP-CLI
+// alike and take it away again.
+if ( get_option( 'tkap_test_no_cron' ) && ! defined( 'DISABLE_WP_CRON' ) ) {
+	define( 'DISABLE_WP_CRON', true );
+}
+
+if ( get_option( 'tkap_test_updater_off' ) ) {
+	add_filter( 'automatic_updater_disabled', '__return_true' );
+}
+
+// A continuation request that leaves and never arrives.
+add_filter(
+	'pre_http_request',
+	function ( $pre, $args, $url ) {
+		if ( get_option( 'tkap_test_drop_handover' )
+			&& false !== strpos( $url, 'admin-ajax.php' )
+			&& isset( $args['body']['action'] )
+			&& 'tkautopilot_run_job' === $args['body']['action']
+		) {
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		}
+		return $pre;
+	},
+	10,
+	3
+);
 
 add_filter(
 	'site_transient_update_plugins',

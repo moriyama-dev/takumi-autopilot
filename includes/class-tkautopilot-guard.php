@@ -397,14 +397,40 @@ class TKAutopilot_Guard {
 			return true;
 		}
 
-		// WordPress's own fatal-error scrape after a plugin update. WordPress
-		// verifies the key and nonce itself.
-		if ( isset( $_REQUEST['wp_scrape_key'], $_REQUEST['wp_scrape_nonce'] ) ) {
+		// WordPress's own fatal-error scrape after a plugin update.
+		if ( self::is_core_scrape() ) {
 			return true;
 		}
 		// phpcs:enable
 
 		return false;
+	}
+
+	/**
+	 * Whether this request is the check WordPress runs right after it has
+	 * updated a plugin, to see whether the plugin still loads.
+	 *
+	 * The parameters alone prove nothing - anybody can add them to a URL.
+	 * WordPress ties them to the time stamp in its .maintenance file, which
+	 * exists only while that update is in progress, and so does this:
+	 * wp_is_maintenance_mode() has already read the file into $upgrading by
+	 * the time must-use plugins load, and the same comparison is made here.
+	 */
+	private static function is_core_scrape() {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Compared against a server-side secret below.
+		if ( ! isset( $_REQUEST['wp_scrape_key'], $_REQUEST['wp_scrape_nonce'] ) ) {
+			return false;
+		}
+		if ( ! file_exists( ABSPATH . '.maintenance' ) || ! isset( $GLOBALS['upgrading'] ) || ! is_int( $GLOBALS['upgrading'] ) ) {
+			return false;
+		}
+
+		$upgrading = $GLOBALS['upgrading'];
+		$key       = sanitize_text_field( wp_unslash( $_REQUEST['wp_scrape_key'] ) );
+		$nonce     = sanitize_text_field( wp_unslash( $_REQUEST['wp_scrape_nonce'] ) );
+		// phpcs:enable
+
+		return hash_equals( md5( (string) $upgrading ), $key ) && (int) $nonce === $upgrading;
 	}
 
 	/**
@@ -520,13 +546,33 @@ class TKAutopilot_Guard {
 			define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- The constant page-cache plugins read.
 		}
 
+		// And for caches in front of the server, which read headers, not
+		// constants: the answer to a health check is of no use to anyone else.
+		if ( ! headers_sent() ) {
+			nocache_headers();
+		}
+
 		register_shutdown_function( array( __CLASS__, 'emit_marker' ) );
 	}
 
+	/**
+	 * The marker has to reach the client exactly as written. WordPress has
+	 * normally flushed its output buffers by now, but a plugin that manages
+	 * them itself may still hold one open - and a buffer that minifies the
+	 * page would strip an HTML comment, turning a healthy site into one that
+	 * "did not finish loading". So whatever is still buffered goes out
+	 * first, and the marker is written after it, past every buffer.
+	 */
 	public static function emit_marker() {
 		$error  = error_get_last();
 		$fatal  = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR;
 		$status = ( $error && ( $error['type'] & $fatal ) ) ? 'fatal' : 'ok';
+
+		for ( $level = ob_get_level(); $level > 0; $level-- ) {
+			if ( ! @ob_end_flush() ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A buffer that refuses to be flushed is left alone.
+				break;
+			}
+		}
 
 		echo "\n<!-- tkautopilot-health:" . esc_html( $status . ':' . self::$check_nonce ) . " -->\n";
 	}

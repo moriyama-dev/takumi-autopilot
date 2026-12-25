@@ -6,7 +6,8 @@
 #   bin/dev-site.sh deploy   copy the working tree into the site again
 #   bin/dev-site.sh test     run the end-to-end tests (fixture plugins and themes that break on
 #                            update, and a real core update from WordPress.org, which needs
-#                            the internet and leaves the site in Japanese)
+#                            the internet and leaves the site in Japanese). To run only some,
+#                            name them: bin/dev-site.sh test cli_run freeze_and_expiry
 #   bin/dev-site.sh check    Plugin Check and debug.log
 #   bin/dev-site.sh wp ...   run a WP-CLI command against the site
 #   bin/dev-site.sh status   show the containers, volumes and network this script created
@@ -216,6 +217,8 @@ PY
 
 reset_fixtures() {
 	local slug
+	# Whatever an earlier, failed test left open is rolled back first.
+	wp_cli eval 'TKAutopilot_Window::abort_open_window( "deactivated" ); TKAutopilot_Restore_Point::discard();' >/dev/null 2>&1 || true
 	wp_cli plugin deactivate "${FIXTURES[@]}" >/dev/null 2>&1 || true
 	for slug in "${FIXTURES[@]}"; do
 		push_dir "${ROOT}/tests/fixtures/${slug}/1.0.0/${slug}" "${DOCROOT}/wp-content/plugins/${slug}"
@@ -225,11 +228,18 @@ reset_fixtures() {
 	in_wp chown -R www-data:www-data "${DOCROOT}/wp-content/mu-plugins"
 	build_packages
 	wp_cli plugin activate "${FIXTURES[@]}" >/dev/null
-	wp_cli option delete tkap_broken_schema tkap_test_offer >/dev/null 2>&1 || true
+	# WP-Cron stays off unless a test turns it on. The plugin acts on its
+	# hourly tick - it repeats a run that was cut short, for one - and a
+	# tick that WP-Cron happens to fire in the middle of a test would start
+	# a run of its own next to the one being tested. For the same reason the
+	# tick is marked as having just run.
 	wp_cli eval '
 		global $wpdb;
+		foreach ( array( "tkap_broken_schema", "tkap_test_offer", "tkap_test_nopackage", "tkap_test_updater_off", "tkap_test_drop_handover", "tkautopilot_last_kick" ) as $o ) { delete_option( $o ); }
+		update_option( "tkap_test_no_cron", 1 );
+		update_option( "tkautopilot_last_tick", time() );
 		$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}tkap_broken_new" );
-		foreach ( array( "held", "throttle", "outbox", "last_gate", "last_started", "retry_after_close", "error_streak" ) as $k ) { TKAutopilot_State::delete( $k ); }
+		foreach ( array( "held", "failing", "throttle", "outbox", "last_gate", "last_started", "started_due", "last_skipped", "skip_told", "retry_after_close", "retry_held_only", "error_streak", "interrupt_streak", "soft_fail", "check_failing_since", "tick_lock", "tick_source", "kick_hash" ) as $k ) { TKAutopilot_State::delete( $k ); }
 		$wpdb->query( "UPDATE {$wpdb->prefix}tkautopilot_jobs SET status = \"cancelled\" WHERE status IN ( \"pending\", \"running\" )" );
 	' >/dev/null
 	in_wp rm -f "${DOCROOT}/wp-content/tkap-mail.log" "${DOCROOT}/wp-content/tkautopilot/freeze.php"
@@ -248,14 +258,47 @@ expect() { # description, actual, wanted
 
 http_code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 plugin_version() { wp_cli plugin get "$1" --field=version 2>/dev/null; }
-mail_count() { in_wp sh -c "grep -c '^=== $1' ${DOCROOT}/wp-content/tkap-mail.log 2>/dev/null || true"; }
+mail_count() {
+	local n
+	n="$(in_wp sh -c "grep -c '^=== $1' ${DOCROOT}/wp-content/tkap-mail.log 2>/dev/null || true")"
+	echo "${n:-0}"
+}
+# How often a line occurs in the bodies of the emails sent so far.
+mail_lines() {
+	local n
+	n="$(in_wp sh -c "grep -c '$1' ${DOCROOT}/wp-content/tkap-mail.log 2>/dev/null || true")"
+	echo "${n:-0}"
+}
 leftover_tables() {
 	wp_cli eval 'global $wpdb; echo count( $wpdb->get_col( "SHOW TABLES LIKE \"{$wpdb->prefix}tkautopilot\\_rp\\_%\"" ) ) + count( $wpdb->get_col( "SHOW TABLES LIKE \"{$wpdb->prefix}tkautopilot\\_old\\_%\"" ) );'
 }
 leftover_files() { in_wp sh -c "ls -d ${DOCROOT}/wp-content/tkautopilot/rp-* ${DOCROOT}/wp-content/tkautopilot/freeze.php 2>/dev/null | wc -l"; }
 
+# The settings screen, as the administrator sees it.
+admin_page() {
+	local jar
+	jar="$(mktemp)"
+	curl -s -o /dev/null -c "${jar}" -b 'wordpress_test_cookie=WP%20Cookie%20check' \
+		--data-urlencode 'log=admin' --data-urlencode "pwd=$(secret admin-password)" \
+		--data-urlencode 'testcookie=1' "${URL}/wp-login.php"
+	curl -s -b "${jar}" "${URL}/wp-admin/tools.php?page=${SLUG}"
+	rm -f "${jar}"
+}
+screen_shows() { # description, text that must be on the settings screen
+	local page
+	page="$(admin_page)"
+	if grep -qF -- "$2" <<<"${page}"; then ok "$1"; else ng "$1 (not on the settings screen: $2)"; fi
+}
+
+last_event() { wp_cli eval '$l = TKAutopilot_State::recent_logs( 1 ); echo $l ? $l[0]->event : "none";'; }
+# One line per held update: key, tries, and whether the next try is at least six days away.
+held_summary() {
+	wp_cli eval 'foreach ( TKAutopilot_Window::held() as $k => $h ) { echo preg_replace( "~^.*[:/]|\\.php$~", "", $k ), " ", $h["attempts"], " ", TKAutopilot_Window::retry_time( $h ) > time() + 6 * DAY_IN_SECONDS ? "later" : "now", "\n"; }' | sort | paste -sd, -
+}
+
 assert_clean_end() {
 	expect "no freeze file or restore point folder is left" "$(leftover_files)" 0
+	expect "WordPress's own maintenance file is not left behind" "$(in_wp sh -c "test -e ${DOCROOT}/.maintenance && echo present || echo absent")" absent
 	expect "no restore point tables are left" "$(leftover_tables)" 0
 	expect "the home page answers 200" "$(http_code "${URL}/")" 200
 }
@@ -268,7 +311,10 @@ assert_rollback_outcome() {
 	expect "tkap-broken's database change was undone (table)" \
 		"$(wp_cli eval 'global $wpdb; echo $wpdb->get_var( "SHOW TABLES LIKE \"{$wpdb->prefix}tkap_broken_new\"" ) ? "present" : "absent";')" absent
 	expect "two updates are on hold" "$(wp_cli eval 'echo count( TKAutopilot_Window::held() );')" 2
-	expect "one rollback email per broken update" "$(mail_count '\[Autopilot dev\] Update of')" 2
+	expect "each was tried a second time on its own before being held for a week" "$(held_summary)" "tkap-adminbreak 2 later,tkap-broken 2 later"
+	expect "WordPress's own check after the update got past the maintenance page" \
+		"$(wp_cli eval '$h = TKAutopilot_Window::held(); echo implode( ",", array_keys( $h["plugin:tkap-broken/tkap-broken.php"]["problems"] ) );')" update
+	expect "one rollback email per broken update, sent after the second try" "$(mail_count '\[Autopilot dev\] Update of')" 2
 	assert_clean_end
 }
 
@@ -291,14 +337,26 @@ test_cli_run() {
 
 	out="$(wp_cli takumi-autopilot run 2>&1)" && ok "a second run has nothing to do and exits 0" || { ng "second run failed:"; printf '%s\n' "${out}"; }
 	expect "held updates stay on 1.0.0 in the second run" "$(plugin_version tkap-broken)" 1.0.0
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	[[ "${out}" == *"on hold"* && "${out}" == *"next try"* ]] && ok "status says what is on hold and when it is tried again" || { ng "status did not list the held updates:"; printf '%s\n' "${out}"; }
+
+	echo "  the week is over: the held version gets another try"
+	wp_cli eval '$h = TKAutopilot_Window::held(); $h["plugin:tkap-broken/tkap-broken.php"]["retry_at"] = time() - 1; TKAutopilot_State::set( "held", $h );' >/dev/null
+	wp_cli takumi-autopilot run >/dev/null 2>&1 || true
+	expect "it failed again and waits longer; the other one was left alone" "$(held_summary)" "tkap-adminbreak 2 later,tkap-broken 3 later"
+	expect "tkap-broken is still on 1.0.0" "$(plugin_version tkap-broken)" 1.0.0
+	expect "no second email about the same version" "$(mail_count '\[Autopilot dev\] Update of')" 2
+	screen_shows "the settings screen lists the held updates with their tries and next try" '<th>Tries</th><th>Next try</th>'
+	screen_shows "and says that updates are waiting" 'updates are waiting, for the reasons given below'
+	assert_clean_end
 }
 
-test_freeze_and_expiry() {
-	echo "Maintenance page, and rollback of a window that stopped making progress"
-	reset_fixtures
+# Whether the scheduler would start a run on its next tick.
+RUN_IS_DUE='$m = new ReflectionMethod( "TKAutopilot_Scheduler", "run_is_due" ); $m->setAccessible( true ); echo $m->invoke( null ) ? "due" : "not due";'
 
-	# Drive the window one chunk at a time until the first update has been
-	# applied, then stop as if the process had died.
+# Drive a window one chunk at a time until the first update has been
+# applied, then stop as if the process had died.
+stop_after_first_update() {
 	wp_cli eval '
 		TKAutopilot_Runner::set_inline( true );
 		add_filter( "tkautopilot_job_budget", function () { return 0.001; } );
@@ -311,6 +369,13 @@ test_freeze_and_expiry() {
 		}
 		TKAutopilot_Jobs::update( $job, array( "lock_token" => null ) );
 	' >/dev/null
+}
+
+test_freeze_and_expiry() {
+	echo "Maintenance page, and rollback of a window that stopped making progress"
+	reset_fixtures
+
+	stop_after_first_update
 	expect "the first update was applied before the stop" "$(plugin_version tkap-good)" 2.0.0
 
 	local headers
@@ -319,13 +384,49 @@ test_freeze_and_expiry() {
 	[[ "${headers,,}" == *"retry-after:"* ]] && ok "the 503 carries Retry-After" || ng "no Retry-After header"
 	expect "a forged health check is not let through" "$(http_code -H 'X-TKAutopilot-Pass: wrong' "${URL}/")" 503
 	expect "wp-login.php is frozen too" "$(http_code "${URL}/wp-login.php")" 503
+	expect "scrape parameters without WordPress's own update in progress open nothing" "$(http_code "${URL}/?wp_scrape_key=0123456789abcdef0123456789abcdef&wp_scrape_nonce=1")" 503
 
 	wp_cli eval '$f = TKAutopilot_Guard::read_freeze(); $f["deadline"] = time() - 1; TKAutopilot_Guard::write_freeze( $f );' >/dev/null
 	expect "the request that finds the window expired rolls back and still answers 503" "$(http_code "${URL}/")" 503
 	expect "the applied update was rolled back" "$(plugin_version tkap-good)" 1.0.0
-	expect "the rollback was logged" "$(wp_cli eval '$l = TKAutopilot_State::recent_logs( 1 ); echo $l[0]->event;')" expired_rolled_back
+	expect "the rollback was logged" "$(last_event)" expired_rolled_back
 	wp_cli eval 'TKAutopilot_Notifier::flush();' >/dev/null
-	expect "an email says the run was interrupted" "$(mail_count '\[Autopilot dev\] An update run was interrupted')" 1
+	expect "no email yet: the run gets another go on the next tick" "$(mail_count '\[Autopilot dev\] An update run was interrupted')" 0
+	expect "the scheduler is told to try again within the hour" "$(wp_cli eval "${RUN_IS_DUE}")" due
+	expect "nothing is on hold after one interruption" "$(held_summary)" ""
+	assert_clean_end
+
+	echo "  the same update stops the run a second time"
+	stop_after_first_update
+	wp_cli eval '$f = TKAutopilot_Guard::read_freeze(); $f["deadline"] = time() - 1; TKAutopilot_Guard::write_freeze( $f );' >/dev/null
+	expect "the next request rolls back again" "$(http_code "${URL}/")" 503
+	expect "tkap-good is back on 1.0.0" "$(plugin_version tkap-good)" 1.0.0
+	expect "the update that keeps stopping the run is put on hold" "$(held_summary)" "tkap-good 1 later"
+	wp_cli eval 'TKAutopilot_Notifier::flush();' >/dev/null
+	expect "now an email says the run was interrupted" "$(mail_count '\[Autopilot dev\] An update run was interrupted')" 1
+	expect "the email names the update" "$(mail_lines 'It stopped while Autopilot fixture (tkap-good) was being updated')" 1
+	expect "the other updates need not wait for tomorrow" "$(wp_cli eval "${RUN_IS_DUE}")" due
+	assert_clean_end
+
+	echo "  an update whose process died is not applied a second time"
+	reset_fixtures
+	wp_cli eval '
+		TKAutopilot_Runner::set_inline( true );
+		add_filter( "tkautopilot_job_budget", function () { return 0.001; } );
+		$job = TKAutopilot_Window::start( "cli" );
+		for ( $i = 0; $i < 200; $i++ ) {
+			$state = TKAutopilot_Jobs::decode( TKAutopilot_Jobs::get( $job )->state );
+			if ( isset( $state["step"] ) && "update" === $state["step"] ) { break; }
+			TKAutopilot_Runner::run( $job );
+		}
+		// What the job row looks like when the process dies inside the update.
+		$state["applying"] = true;
+		TKAutopilot_Jobs::update( $job, array( "state" => wp_json_encode( $state ), "lock_token" => null ) );
+		for ( $i = 0; $i < 200 && TKAutopilot_Window::open_job(); $i++ ) { TKAutopilot_Runner::run( $job ); }
+	' >/dev/null
+	expect "the run went back to the restore point instead" "$(last_event)" expired_rolled_back
+	expect "tkap-good was not installed" "$(plugin_version tkap-good)" 1.0.0
+	expect "and the run is due again" "$(wp_cli eval "${RUN_IS_DUE}")" due
 	assert_clean_end
 }
 
@@ -356,6 +457,132 @@ test_run_now_over_http() {
 	wp_cli eval 'TKAutopilot_Notifier::flush();' >/dev/null
 	assert_rollback_outcome
 	rm -f "${jar}"
+}
+
+tick_source() { wp_cli eval 'echo (string) TKAutopilot_State::get( "tick_source", "" );'; }
+
+test_when_something_is_in_the_way() {
+	echo "When something is in the way: say what, and keep trying"
+	reset_fixtures
+	local out i
+
+	echo "  1) WordPress.org does not answer"
+	# One blocked run, then what the log and the scheduler make of it.
+	local blocked='
+		define( "WP_HTTP_BLOCK_EXTERNAL", true );
+		TKAutopilot_Runner::set_inline( true );
+		$job = TKAutopilot_Window::start( "cli" );
+		for ( $i = 0; $i < 50 && TKAutopilot_Window::open_job(); $i++ ) { TKAutopilot_Runner::run( $job ); }
+		TKAutopilot_Notifier::flush();
+	'
+	wp_cli eval "${blocked}" >/dev/null
+	expect "the run says the check failed, not that there is nothing to update" "$(last_event)" check_failed
+	expect "nothing was updated on a guess" "$(plugin_version tkap-good)" 1.0.0
+	expect "the scheduler tries again within the hour instead of tomorrow" "$(wp_cli eval "${RUN_IS_DUE}")" due
+	expect "no email for a check that failed once" "$(mail_count '\[Autopilot dev\] Could not check for updates')" 0
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	[[ "${out}" == *"WordPress.org unreachable since"* ]] && ok "status shows since when WordPress.org has been out of reach" || { ng "status does not mention it:"; printf '%s\n' "${out}"; }
+	screen_shows "so does the settings screen" 'but WordPress.org could not be reached since'
+	wp_cli eval 'TKAutopilot_State::set( "check_failing_since", time() - 2 * DAY_IN_SECONDS );' >/dev/null
+	wp_cli eval "${blocked}" >/dev/null
+	expect "after a day of it, one email" "$(mail_count '\[Autopilot dev\] Could not check for updates')" 1
+	wp_cli eval "${blocked}" >/dev/null
+	expect "the same email is not sent again the next time" "$(mail_count '\[Autopilot dev\] Could not check for updates')" 1
+
+	echo "  2) an update without a download, and one WordPress refuses to install"
+	reset_fixtures
+	wp_cli option update tkap_test_nopackage '["tkap-adminbreak"]' --format=json >/dev/null
+	wp_cli option update tkap_test_offer '["tkap-good","tkap-adminbreak"]' --format=json >/dev/null
+	# The updater is switched off after the safety checks have passed, so
+	# that WordPress declines the update itself, without a word.
+	wp_cli eval '
+		TKAutopilot_Runner::set_inline( true );
+		add_filter( "tkautopilot_job_budget", function () { return 0.001; } );
+		$job = TKAutopilot_Window::start( "cli" );
+		for ( $i = 0; $i < 200 && TKAutopilot_Window::open_job(); $i++ ) {
+			$state = TKAutopilot_Jobs::decode( TKAutopilot_Jobs::get( $job )->state );
+			if ( isset( $state["step"] ) && "update" === $state["step"] ) { add_filter( "automatic_updater_disabled", "__return_true" ); }
+			TKAutopilot_Runner::run( $job );
+		}
+		TKAutopilot_Notifier::flush();
+	' >/dev/null
+	expect "tkap-good was not installed" "$(plugin_version tkap-good)" 1.0.0
+	expect "the reason WordPress declined is on record" "$(wp_cli eval '$f = TKAutopilot_Window::failing(); $i = reset( $f ); echo $i ? $i["status"] . " " . $i["reason"] : "none";')" "not_applied updater_disabled"
+	expect "an email says so the first time, because tomorrow will not change it" "$(mail_count '\[Autopilot dev\] Autopilot fixture (tkap-good) was not updated')" 1
+	expect "an email lists the update that has no download" "$(mail_count '\[Autopilot dev\] Some updates need you')" 1
+	expect "it names the missing licence as the likely cause" "$(mail_lines 'Autopilot fixture (tkap-adminbreak) 2.0.0: its update server offers no download')" 1
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	[[ "${out}" == *"needs you"* && "${out}" == *"failing since"* ]] && ok "status lists both, with the reasons" || { ng "status did not list them:"; printf '%s\n' "${out}"; }
+	screen_shows "the settings screen lists the update without a download" 'its update server offers no download for this site'
+	screen_shows "and the one WordPress refused" 'Automatic updates are switched off on this site'
+	assert_clean_end
+
+	out="$(wp_cli takumi-autopilot run 2>&1)" && ok "the next run installs what it can and exits 0" || { ng "the next run failed:"; printf '%s\n' "${out}"; }
+	expect "tkap-good is installed now" "$(plugin_version tkap-good)" 2.0.0
+	expect "and is no longer listed as failing" "$(wp_cli eval 'echo count( TKAutopilot_Window::failing() );')" 0
+	expect "the update without a download is not reported twice" "$(mail_count '\[Autopilot dev\] Some updates need you')" 1
+
+	echo "  3) automatic updates switched off by another plugin"
+	reset_fixtures
+	wp_cli option update tkap_test_updater_off 1 >/dev/null
+	wp_cli takumi-autopilot run >/dev/null 2>&1 || true
+	expect "nothing is updated against that decision" "$(plugin_version tkap-good)" 1.0.0
+	expect "an email says updates are paused" "$(mail_count '\[Autopilot dev\] Automatic updates are paused')" 1
+	expect "and that a plugin or the host switched them off" "$(mail_lines 'the automatic_updater_disabled filter')" 1
+	screen_shows "the settings screen says updates are paused, and why" 'the automatic_updater_disabled filter'
+	wp_cli option delete tkap_test_updater_off >/dev/null
+
+	echo "  4) the scheduled event has gone missing, and WP-Cron is switched off"
+	reset_fixtures
+	# Nothing is due, so the tick has nothing to start: this is about whether it runs at all.
+	wp_cli eval 'TKAutopilot_State::set( "last_started", time() ); wp_clear_scheduled_hook( "tkautopilot_tick" ); update_option( "tkautopilot_last_tick", time() - 3 * HOUR_IN_SECONDS );' >/dev/null
+	expect "the event is gone" "$(wp_cli eval 'echo wp_next_scheduled( "tkautopilot_tick" ) ? "scheduled" : "missing";')" missing
+	curl -s -o /dev/null "${URL}/"
+	expect "one ordinary page view puts it back" "$(wp_cli eval 'echo wp_next_scheduled( "tkautopilot_tick" ) ? "scheduled" : "missing";')" scheduled
+	for i in $(seq 1 20); do
+		[[ "$(tick_source)" == "catch-up" ]] && break
+		sleep 1
+	done
+	expect "the overdue tick ran without WP-Cron, started by that page view" "$(tick_source)" catch-up
+	expect "the tick is up to date again" "$(wp_cli eval 'echo time() - (int) get_option( "tkautopilot_last_tick" ) < 120 ? "fresh" : "stale";')" fresh
+	screen_shows "the settings screen says that WP-Cron is not running" '(WP-Cron) are not running on this site'
+	expect "the catch-up address does nothing without the key" \
+		"$(curl -s -o /dev/null -w '%{http_code}' --data 'action=tkautopilot_kick&key=wrong' "${URL}/wp-admin/admin-ajax.php") $(wp_cli eval 'echo TKAutopilot_Window::open_job() ? "started" : "idle";')" "200 idle"
+
+	echo "  5) a continuation request that never arrives"
+	reset_fixtures
+	wp_cli option update tkap_test_offer '["tkap-good"]' --format=json >/dev/null
+	wp_cli option update tkap_test_drop_handover 1 >/dev/null
+	# The scheduler's own code path, with so little time per request that
+	# every step has to be handed over.
+	wp_cli eval '
+		add_filter( "tkautopilot_job_budget", function () { return 0.001; } );
+		TKAutopilot_Scheduler::tick();
+	' >/dev/null 2>&1
+	expect "the run finished in the same process instead of waiting to be rescued" "$(wp_cli eval 'echo TKAutopilot_Window::open_job() ? "open" : "closed";')" closed
+	expect "tkap-good was updated" "$(plugin_version tkap-good)" 2.0.0
+	expect "the lost hand-over is remembered" "$(wp_cli option get tkautopilot_loopback_ok 2>/dev/null || echo unset)" 0
+	wp_cli option delete tkap_test_drop_handover >/dev/null
+	assert_clean_end
+
+	echo "  6) a run the server cut short is repeated by the next hourly tick"
+	reset_fixtures
+	wp_cli option update tkap_test_offer '["tkap-good"]' --format=json >/dev/null
+	stop_after_first_update
+	wp_cli eval '$f = TKAutopilot_Guard::read_freeze(); $f["deadline"] = time() - 1; TKAutopilot_Guard::write_freeze( $f );' >/dev/null
+	curl -s -o /dev/null "${URL}/"
+	expect "the interrupted update was rolled back" "$(plugin_version tkap-good)" 1.0.0
+	# WP-Cron back on, with the hourly tick due: the next page view starts it.
+	wp_cli eval 'wp_clear_scheduled_hook( "tkautopilot_tick" ); wp_schedule_event( time() - 1, "hourly", "tkautopilot_tick" ); delete_option( "tkap_test_no_cron" );' >/dev/null
+	curl -s -o /dev/null "${URL}/"
+	for i in $(seq 1 60); do
+		[[ "$(plugin_version tkap-good)" == 2.0.0 && "$(wp_cli eval 'echo TKAutopilot_Window::open_job() ? 1 : 0;')" == 0 ]] && break
+		sleep 2
+	done
+	expect "the tick ran the updates again, and this time they went in" "$(plugin_version tkap-good)" 2.0.0
+	expect "that run was started by the schedule" "$(wp_cli eval '$j = TKAutopilot_Jobs::latest( TKAutopilot_Window::JOB_TYPE ); $p = TKAutopilot_Jobs::decode( $j->payload ); echo $p["trigger"], " ", $j->status;')" "schedule complete"
+	wp_cli option update tkap_test_no_cron 1 >/dev/null
+	assert_clean_end
 }
 
 core_version() { wp_cli eval 'echo wp_get_wp_version();' 2>/dev/null; }
@@ -432,10 +659,15 @@ test_core_themes_translations() {
 cmd_test() {
 	docker container inspect "${WP}" >/dev/null 2>&1 || die "the site is not running; run: bin/dev-site.sh up"
 	deploy
-	test_cli_run
-	test_freeze_and_expiry
-	test_run_now_over_http
-	test_core_themes_translations
+	local -a names=("$@")
+	[[ ${#names[@]} -gt 0 ]] || names=(cli_run freeze_and_expiry run_now_over_http when_something_is_in_the_way core_themes_translations)
+	local name
+	for name in "${names[@]}"; do
+		declare -F "test_${name}" >/dev/null || die "no such test: ${name} (there are: cli_run, freeze_and_expiry, run_now_over_http, when_something_is_in_the_way, core_themes_translations)"
+	done
+	for name in "${names[@]}"; do
+		"test_${name}"
+	done
 	cmd_debuglog
 	echo
 	echo "passed ${PASS}, failed ${FAIL}"
@@ -500,11 +732,11 @@ cmd_down() {
 case "${1:-}" in
 	up) cmd_up ;;
 	deploy) deploy ;;
-	test) cmd_test ;;
+	test) shift; cmd_test "$@" ;;
 	check) cmd_check ;;
 	wp) shift; wp_cli "$@" ;;
 	status) cmd_status ;;
 	down) cmd_down ;;
 	clean) cmd_down; rm -rf "${STATE}"; log "Removed ${STATE}" ;;
-	*) sed -n '3,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	*) sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

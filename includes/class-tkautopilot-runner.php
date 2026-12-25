@@ -9,9 +9,12 @@
  *
  * Three things can be that someone else, in descending order of preference:
  *
- *   1. A loopback request the worker fires at itself before it exits.
+ *   1. A loopback request the worker fires at itself before it exits. The
+ *      worker waits to see the job taken up, asks again if it is not, and
+ *      carries on itself if nobody ever answers: a hand-over that got lost
+ *      must not leave the site waiting behind a maintenance page.
  *   2. The admin screen polling for progress, which advances the job as a
- *      side effect. This is what keeps hosts with blocked loopbacks working.
+ *      side effect.
  *   3. A WP-Cron watchdog, for jobs whose worker died without handing over.
  *
  * @package TakumiAutopilot
@@ -42,6 +45,19 @@ class TKAutopilot_Runner {
 	/** Fraction of the host's limit we are willing to spend. */
 	const BUDGET_FRACTION = 0.6;
 
+	/** How often a hand-over is offered before the worker carries on itself. */
+	const HANDOVER_TRIES = 3;
+
+	/** Seconds to wait for each offer to be taken up. */
+	const HANDOVER_WAIT = 4.0;
+
+	/**
+	 * The job this process is working on right now, for touch().
+	 *
+	 * @var array{id:int, token:string}|null
+	 */
+	private static $current = null;
+
 	/**
 	 * Whether continuation has to stay inside this process.
 	 *
@@ -61,6 +77,46 @@ class TKAutopilot_Runner {
 	 */
 	public static function set_inline( $on ) {
 		self::$inline = (bool) $on;
+	}
+
+	/**
+	 * How many run() calls this process is inside of.
+	 *
+	 * @var int
+	 */
+	private static $depth = 0;
+
+	/**
+	 * A job created by the one that has just ended, for run() to see through.
+	 *
+	 * @var int
+	 */
+	private static $follow_up = 0;
+
+	/**
+	 * Whether an offer to hand over went unanswered in this process. Once
+	 * that has happened there is no point in waiting for the next one.
+	 *
+	 * @var bool
+	 */
+	private static $alone = false;
+
+	/**
+	 * Name the job that continues where the one ending now leaves off.
+	 *
+	 * Called from a "job finished" hook. Inside run() the new job is handed
+	 * over like any other continuation - offered, and worked on here if the
+	 * offer is not taken. Anywhere else all that can be done is to ask for
+	 * it; the scheduler's next tick picks it up if that request is lost.
+	 *
+	 * @param int $job_id Job id.
+	 */
+	public static function follow_with( $job_id ) {
+		if ( self::$depth > 0 && ! self::$inline ) {
+			self::$follow_up = (int) $job_id;
+			return;
+		}
+		self::dispatch( $job_id );
 	}
 
 	public static function init() {
@@ -116,20 +172,143 @@ class TKAutopilot_Runner {
 	}
 
 	/**
-	 * Advance a job for as long as this request can afford.
+	 * Advance a job for as long as this request can afford, then see to it
+	 * that somebody carries on.
 	 *
+	 * @param int  $job_id Job id.
+	 * @param bool $drive  Whether this request is responsible for the job
+	 *                     getting to its end. The admin screen's poll passes
+	 *                     false: the browser asks again by itself.
 	 * @return array{status:string, processed:int, total:int, message:string}
 	 */
-	public static function run( $job_id ) {
+	public static function run( $job_id, $drive = true ) {
+		++self::$depth;
+		try {
+			return self::drive( $job_id, $drive );
+		} finally {
+			--self::$depth;
+		}
+	}
+
+	/**
+	 * @param int  $job_id Job id.
+	 * @param bool $drive  See run().
+	 * @return array Snapshot of the job run() was called for.
+	 */
+	private static function drive( $job_id, $drive ) {
+		$asked = $job_id;
+
+		while ( true ) {
+			self::$follow_up = 0;
+			$out             = self::work( $job_id );
+
+			if ( self::$inline ) {
+				return $out['snapshot'];
+			}
+
+			if ( ! $out['handover'] ) {
+				if ( ! self::$follow_up ) {
+					return self::snapshot( TKAutopilot_Jobs::get( $asked ) );
+				}
+				// The job ended and left a successor, which needs a worker
+				// just as an unfinished job does.
+				$job_id = self::$follow_up;
+			}
+
+			if ( ! $drive ) {
+				self::dispatch( $job_id );
+				return self::snapshot( TKAutopilot_Jobs::get( $asked ) );
+			}
+
+			if ( self::hand_over( $job_id ) ) {
+				return self::snapshot( TKAutopilot_Jobs::get( $asked ) );
+			}
+
+			// Nobody took the job. This process is still alive, so it is the
+			// best worker the job has; go round again.
+		}
+	}
+
+	/**
+	 * Offer the job to another request and wait until it is taken.
+	 *
+	 * A loopback request is fired and forgotten, so nothing tells the sender
+	 * whether it arrived. The job row does: a worker that takes the job
+	 * claims it. If no claim appears the offer is repeated, and after the
+	 * last one the caller is told to carry on by itself.
+	 *
+	 * @param int $job_id Job id.
+	 * @return bool Whether another worker has the job (or the job has ended).
+	 */
+	private static function hand_over( $job_id ) {
 		$job = TKAutopilot_Jobs::get( $job_id );
 		if ( ! TKAutopilot_Jobs::is_open( $job ) ) {
-			return self::snapshot( $job );
+			return true;
+		}
+		$processed = (int) $job->processed;
+		$handovers = (int) $job->handovers;
+
+		if ( self::$alone ) {
+			return false;
+		}
+
+		for ( $try = 0; $try < self::HANDOVER_TRIES; $try++ ) {
+			self::dispatch( $job_id );
+
+			$until = microtime( true ) + self::HANDOVER_WAIT;
+			do {
+				if ( TKAutopilot_Jobs::picked_up( $job_id, $processed, $handovers ) ) {
+					return true;
+				}
+				usleep( 250000 );
+			} while ( microtime( true ) < $until );
+		}
+
+		// An offer that is still on its way must not start a second worker
+		// next to this one. A new secret makes every earlier offer void.
+		TKAutopilot_Jobs::rotate_secret( $job_id );
+		update_option( self::OPTION_LOOPBACK, 0, false );
+		self::$alone = true;
+
+		return false;
+	}
+
+	/**
+	 * Keep this process's claim on its job alive from inside a long step.
+	 *
+	 * @param int $ahead Seconds the claim should stay valid without another call.
+	 */
+	public static function touch( $ahead = 0 ) {
+		if ( self::$current ) {
+			TKAutopilot_Jobs::heartbeat( self::$current['id'], self::$current['token'], $ahead );
+		}
+	}
+
+	/**
+	 * One pick-up: claim the job, run chunks until out of time, release it.
+	 *
+	 * @param int $job_id Job id.
+	 * @return array{snapshot:array, handover:bool} "handover" is true when the
+	 *                                              job is still open and
+	 *                                              somebody has to carry on.
+	 */
+	private static function work( $job_id ) {
+		$stop = function ( $job ) {
+			return array(
+				'snapshot' => self::snapshot( $job ),
+				'handover' => false,
+			);
+		};
+
+		$job = TKAutopilot_Jobs::get( $job_id );
+		if ( ! TKAutopilot_Jobs::is_open( $job ) ) {
+			return $stop( $job );
 		}
 
 		$token = TKAutopilot_Jobs::claim( $job_id );
 		if ( ! $token ) {
 			// Someone else holds a live claim. Not an error: the job is moving.
-			return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+			return $stop( TKAutopilot_Jobs::get( $job_id ) );
 		}
 
 		$handlers = self::handlers();
@@ -137,19 +316,19 @@ class TKAutopilot_Runner {
 
 		if ( ! isset( $handlers[ $job->type ] ) ) {
 			TKAutopilot_Jobs::finish( $job_id, TKAutopilot_Jobs::STATUS_FAILED, __( 'No handler is registered for this job type.', 'takumi-autopilot' ) );
-			return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+			return $stop( TKAutopilot_Jobs::get( $job_id ) );
 		}
 
 		if ( ! self::count_attempt( $job ) ) {
-			return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+			return $stop( TKAutopilot_Jobs::get( $job_id ) );
 		}
 
-		$state    = TKAutopilot_Jobs::decode( $job->state );
-		$payload  = TKAutopilot_Jobs::decode( $job->payload );
-		$handler  = $handlers[ $job->type ];
-		$started  = microtime( true );
-		$budget   = self::budget();
-		$done     = false;
+		$state     = TKAutopilot_Jobs::decode( $job->state );
+		$payload   = TKAutopilot_Jobs::decode( $job->payload );
+		$handler   = $handlers[ $job->type ];
+		$started   = microtime( true );
+		$budget    = self::budget();
+		$done      = false;
 		$processed = (int) $job->processed;
 
 		// Best effort; the time-based hand-over is what we actually rely on.
@@ -168,22 +347,34 @@ class TKAutopilot_Runner {
 			$current = TKAutopilot_Jobs::get( $job_id );
 			if ( ! TKAutopilot_Jobs::is_open( $current ) ) {
 				TKAutopilot_Jobs::release( $job_id, $token );
-				return self::snapshot( $current );
+				return $stop( $current );
 			}
+
+			self::$current = array(
+				'id'    => (int) $job_id,
+				'token' => $token,
+			);
 
 			try {
 				$result = call_user_func( $handler, $state, $payload, $job_id );
 			} catch ( TKAutopilot_Job_Fatal $e ) {
 				// Known-final. Do not spend the attempt budget on it.
+				self::$current = null;
 				TKAutopilot_Jobs::release( $job_id, $token );
 				TKAutopilot_Jobs::finish( $job_id, TKAutopilot_Jobs::STATUS_FAILED, $e->getMessage() );
-				return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+				return $stop( TKAutopilot_Jobs::get( $job_id ) );
 			} catch ( Throwable $e ) {
+				// Let the attempt counter decide when to stop.
+				self::$current = null;
 				TKAutopilot_Jobs::release( $job_id, $token );
 				TKAutopilot_Jobs::update( $job_id, array( 'message' => $e->getMessage() ) );
-				self::dispatch( $job_id ); // Let the attempt counter decide when to stop.
-				return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+				return array(
+					'snapshot' => self::snapshot( TKAutopilot_Jobs::get( $job_id ) ),
+					'handover' => true,
+				);
 			}
+
+			self::$current = null;
 
 			$state      = isset( $result['state'] ) && is_array( $result['state'] ) ? $result['state'] : array();
 			$processed += isset( $result['processed'] ) ? (int) $result['processed'] : 0;
@@ -198,7 +389,7 @@ class TKAutopilot_Runner {
 
 			if ( ! TKAutopilot_Jobs::heartbeat( $job_id, $token ) ) {
 				// The claim was stolen; stop touching the job.
-				return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+				return $stop( TKAutopilot_Jobs::get( $job_id ) );
 			}
 
 			if ( $done ) {
@@ -208,7 +399,7 @@ class TKAutopilot_Runner {
 
 		if ( $done ) {
 			TKAutopilot_Jobs::finish( $job_id, TKAutopilot_Jobs::STATUS_COMPLETE );
-			return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+			return $stop( TKAutopilot_Jobs::get( $job_id ) );
 		}
 
 		// Out of time rather than out of work. Record the hand-over: it is the
@@ -217,9 +408,11 @@ class TKAutopilot_Runner {
 		// will want to see.
 		TKAutopilot_Jobs::update( $job_id, array( 'handovers' => (int) $job->handovers + 1 ) );
 		TKAutopilot_Jobs::release( $job_id, $token );
-		self::dispatch( $job_id );
 
-		return self::snapshot( TKAutopilot_Jobs::get( $job_id ) );
+		return array(
+			'snapshot' => self::snapshot( TKAutopilot_Jobs::get( $job_id ) ),
+			'handover' => true,
+		);
 	}
 
 	/**
@@ -342,8 +535,30 @@ class TKAutopilot_Runner {
 			wp_die( '', '', array( 'response' => 200 ) );
 		}
 
+		self::let_caller_go();
 		self::run( $job_id );
 		wp_die( '', '', array( 'response' => 200 ) );
+	}
+
+	/**
+	 * End the HTTP response now and keep working.
+	 *
+	 * Whoever sent a continuation request is not interested in the answer,
+	 * only in getting on with its own work, and wp-cron.php lets its caller
+	 * go the same way.
+	 */
+	public static function let_caller_go() {
+		ignore_user_abort( true );
+
+		if ( ! headers_sent() ) {
+			nocache_headers();
+		}
+
+		if ( function_exists( 'fastcgi_finish_request' ) ) {
+			fastcgi_finish_request();
+		} elseif ( function_exists( 'litespeed_finish_request' ) ) {
+			litespeed_finish_request();
+		}
 	}
 
 	/**
@@ -363,15 +578,19 @@ class TKAutopilot_Runner {
 			wp_send_json_error( array( 'message' => __( 'Invalid job.', 'takumi-autopilot' ) ) );
 		}
 
-		wp_send_json_success( self::run( $job_id ) );
+		wp_send_json_success( self::run( $job_id, false ) );
 	}
 
 	/**
-	 * Restart jobs whose worker never came back.
+	 * Carry on with jobs whose worker never came back.
+	 *
+	 * The watchdog runs inside a request of its own (WP-Cron, or the
+	 * scheduler's catch-up), so it can do the work itself rather than ask
+	 * for yet another request that may get lost the same way.
 	 */
 	public static function watchdog() {
 		foreach ( TKAutopilot_Jobs::stalled() as $job ) {
-			self::dispatch( $job->id );
+			self::run( $job->id );
 		}
 	}
 

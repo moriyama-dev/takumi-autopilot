@@ -8,8 +8,8 @@ msgstr ""
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "MIME-Version: 1.0\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
-"POT-Creation-Date: 2026-12-11T16:41:29+00:00\n"
-"Project-Id-Version: Takumi Autopilot - Auto Updates with Backup & Rollback 0.1.0\n"
+"POT-Creation-Date: 2026-12-25T17:12:47+00:00\n"
+"Project-Id-Version: Takumi Autopilot - Auto Updates with Backup & Rollback 0.2.0\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/takumi-autopilot\n"
 "X-Domain: takumi-autopilot\n"
 "X-Generator: WP-CLI 3.0.1\n"
@@ -41,315 +41,356 @@ msgstr ""
 
 #: includes/class-tkautopilot-admin.php:35
 #: includes/class-tkautopilot-admin.php:36
-#: includes/class-tkautopilot-admin.php:159
+#: includes/class-tkautopilot-admin.php:167
 msgid "Takumi Autopilot"
 msgstr ""
 
 #: includes/class-tkautopilot-admin.php:44
-#: includes/class-tkautopilot-admin.php:258
+#: includes/class-tkautopilot-admin.php:297
 msgid "Settings"
 msgstr ""
 
 #: includes/class-tkautopilot-admin.php:74
-#: includes/class-tkautopilot-runner.php:358
+#: includes/class-tkautopilot-runner.php:573
 msgid "You do not have permission to do that."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:166
+#: includes/class-tkautopilot-admin.php:174
 msgid "A rollback did not complete. Please check the site."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:172
+#: includes/class-tkautopilot-admin.php:180
 msgid "Once the site has been checked, clear this to let updates run again. This also deletes the remaining restore point copies."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:173
+#: includes/class-tkautopilot-admin.php:181
 msgid "The site has been checked - clear this"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:176
+#: includes/class-tkautopilot-admin.php:184
 msgid "Updating now. Visitors see a maintenance page until it is done."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:179
+#: includes/class-tkautopilot-admin.php:187
 msgid "Off. WordPress's own automatic updates are in charge."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:181
+#: includes/class-tkautopilot-admin.php:189
 msgid "Paused: this site cannot be updated safely right now."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:196
+#. translators: %s: error message from WordPress
+#: includes/class-tkautopilot-admin.php:205
+#, php-format
+msgid "The server cannot open the site's own address, so the site cannot be checked before and after an update: %s"
+msgstr ""
+
+#: includes/class-tkautopilot-admin.php:208
 msgid "Until this is fixed, WordPress's own automatic updates are in charge. The check runs again at the next scheduled time, or now with the button below."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:198
+#. translators: %s: date and time
+#: includes/class-tkautopilot-admin.php:211
+#, php-format
+msgid "On, but WordPress.org could not be reached since %s, so it is not known whether there are updates."
+msgstr ""
+
+#: includes/class-tkautopilot-admin.php:212
+msgid "It is tried again several times a day, or now with the button below. If this does not go away, the server is probably not allowed to connect to api.wordpress.org."
+msgstr ""
+
+#. translators: %d: number of updates
+#: includes/class-tkautopilot-admin.php:219
+#, php-format
+msgid "On. Everything else is up to date or will be tonight; %d update is waiting, for the reason given below."
+msgid_plural "On. Everything else is up to date or will be tonight; %d updates are waiting, for the reasons given below."
+msgstr[0] ""
+msgstr[1] ""
+
+#: includes/class-tkautopilot-admin.php:224
 msgid "On. Everything is updated automatically, with a rollback if anything breaks."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:206
+#: includes/class-tkautopilot-admin.php:229
+msgid "WordPress's scheduled tasks (WP-Cron) are not running on this site, so Takumi Autopilot starts itself when the site is visited. That works, but only when there are visits: a real cron job on the server that calls wp-cron.php, or runs \"wp takumi-autopilot run\" once a day, is more dependable."
+msgstr ""
+
+#: includes/class-tkautopilot-admin.php:237
+#: includes/class-tkautopilot-admin.php:262
 msgid "Next run"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:206
+#: includes/class-tkautopilot-admin.php:237
 msgid "Within the hour"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:209
+#: includes/class-tkautopilot-admin.php:240
 msgid "Last checked"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:209
+#: includes/class-tkautopilot-admin.php:240
 msgid "Not yet"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:211
+#: includes/class-tkautopilot-admin.php:242
 msgid "Run now"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:218
+#: includes/class-tkautopilot-admin.php:249
 msgid "On hold"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:219
-msgid "These updates broke the site and were rolled back. They are skipped until a newer version comes out."
+#: includes/class-tkautopilot-admin.php:250
+msgid "These updates broke the site and were rolled back. Each is tried again on the date shown, in case whatever stood in its way has changed - and a newer version is installed as soon as it comes out."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:220
+#: includes/class-tkautopilot-admin.php:251
 msgid "Name"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:220
+#: includes/class-tkautopilot-admin.php:251
 msgid "Version held"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:220
+#: includes/class-tkautopilot-admin.php:251
 msgid "Since"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:220
+#: includes/class-tkautopilot-admin.php:251
+msgid "Tries"
+msgstr ""
+
+#: includes/class-tkautopilot-admin.php:251
+msgid "Next try"
+msgstr ""
+
+#: includes/class-tkautopilot-admin.php:251
 msgid "What broke"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:226
+#: includes/class-tkautopilot-admin.php:257
+#: includes/class-tkautopilot-admin.php:286
 msgid "Translations"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:230
+#: includes/class-tkautopilot-admin.php:264
 msgid "Try again next run"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:245
+#: includes/class-tkautopilot-admin.php:273
 msgid "Not updated automatically"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:248
-msgid "it is under version control (Git or similar), so updating it would overwrite your working copy"
-msgstr ""
-
-#: includes/class-tkautopilot-admin.php:249
-msgid "the new version needs a newer PHP or database than this server has"
-msgstr ""
-
 #. translators: 1: name, 2: version, 3: reason
-#: includes/class-tkautopilot-admin.php:251
+#: includes/class-tkautopilot-admin.php:276
+#: includes/class-tkautopilot-notifier.php:247
 #, php-format
 msgid "%1$s %2$s: %3$s."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:263
+#: includes/class-tkautopilot-admin.php:281
+msgid "The update could not be installed. It will be tried again in the next run."
+msgstr ""
+
+#. translators: 1: name and version, 2: date, 3: what went wrong (a sentence)
+#: includes/class-tkautopilot-admin.php:285
+#, php-format
+msgid "%1$s (since %2$s): %3$s"
+msgstr ""
+
+#: includes/class-tkautopilot-admin.php:302
 msgid "Automatic updates"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:263
+#: includes/class-tkautopilot-admin.php:302
 msgid "Update everything automatically"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:264
+#: includes/class-tkautopilot-admin.php:303
 msgid "Daily run time"
 msgstr ""
 
 #. translators: %s: timezone name
-#: includes/class-tkautopilot-admin.php:264
+#: includes/class-tkautopilot-admin.php:303
 #, php-format
 msgid "Site time (%s). Choose a quiet hour: visitors see a maintenance page for the few minutes an update takes."
 msgstr ""
 
 #. translators: %s: timezone name
-#: includes/class-tkautopilot-admin.php:265
+#: includes/class-tkautopilot-admin.php:304
 msgid "Email problems to"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:265
+#: includes/class-tkautopilot-admin.php:304
 msgid "Leave empty to use the site's administration email. You only get email when something needs attention."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:267
+#: includes/class-tkautopilot-admin.php:306
 msgid "Save settings"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:273
+#: includes/class-tkautopilot-admin.php:312
 msgid "Safety checks"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:274
+#: includes/class-tkautopilot-admin.php:313
 msgid "Run before every update. If any of these fails, nothing is updated."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:288
+#: includes/class-tkautopilot-admin.php:327
 msgid "Activity"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:290
+#: includes/class-tkautopilot-admin.php:329
 msgid "Nothing yet."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:299
+#: includes/class-tkautopilot-admin.php:338
 msgid "Details"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:316
+#: includes/class-tkautopilot-admin.php:355
 msgid "Settings saved."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:317
+#: includes/class-tkautopilot-admin.php:356
 msgid "Update run started."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:318
+#: includes/class-tkautopilot-admin.php:357
 msgid "An update run is already in progress."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:319
+#: includes/class-tkautopilot-admin.php:358
 msgid "The hold was released. The update will be tried in the next run."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:320
+#: includes/class-tkautopilot-admin.php:359
 msgid "Cleared. Updates will run again."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:351
+#: includes/class-tkautopilot-admin.php:390
 msgid "Checking for updates and running the safety checks..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:352
+#: includes/class-tkautopilot-admin.php:391
 msgid "Checking the site before updating..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:353
+#: includes/class-tkautopilot-admin.php:392
 msgid "Switching on the maintenance page..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:354
+#: includes/class-tkautopilot-admin.php:393
 msgid "Taking a restore point of the database and files..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:355
+#: includes/class-tkautopilot-admin.php:394
 msgid "Applying an update..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:356
+#: includes/class-tkautopilot-admin.php:395
 msgid "Checking the site after the update..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:357
+#: includes/class-tkautopilot-admin.php:396
 msgid "Rolling back..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:358
+#: includes/class-tkautopilot-admin.php:397
 msgid "Finishing..."
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:366
+#: includes/class-tkautopilot-admin.php:405
 msgid "OK"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:368
+#: includes/class-tkautopilot-admin.php:407
 msgid "Warning"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:370
+#: includes/class-tkautopilot-admin.php:409
 msgid "Failed"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:375
+#: includes/class-tkautopilot-admin.php:414
 msgid "Single site"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:376
+#: includes/class-tkautopilot-admin.php:415
 msgid "WordPress may change files"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:377
+#: includes/class-tkautopilot-admin.php:416
 msgid "Automatic updates not switched off in wp-config.php"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:378
+#: includes/class-tkautopilot-admin.php:417
 msgid "Files can be written without FTP details"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:379
+#: includes/class-tkautopilot-admin.php:418
 msgid "Working folder"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:380
+#: includes/class-tkautopilot-admin.php:419
 msgid "Maintenance guard installed"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:381
+#: includes/class-tkautopilot-admin.php:420
 msgid "Instant file rollback"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:382
+#: includes/class-tkautopilot-admin.php:421
 msgid "Instant database rollback"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:383
+#: includes/class-tkautopilot-admin.php:422
 msgid "Disk space for the restore point"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:397
+#: includes/class-tkautopilot-admin.php:436
 msgid "Hold released"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:402
+#: includes/class-tkautopilot-admin.php:441
 msgid "Failed rollback cleared by an administrator"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:427
+#: includes/class-tkautopilot-admin.php:466
 msgid "What happened?"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:430
+#: includes/class-tkautopilot-admin.php:469
 msgid "What did you expect?"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:433
-#: includes/class-tkautopilot-admin.php:448
+#: includes/class-tkautopilot-admin.php:472
+#: includes/class-tkautopilot-admin.php:487
 msgid "Environment"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:442
+#: includes/class-tkautopilot-admin.php:481
 msgid "What would you like Takumi Autopilot to do?"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:445
+#: includes/class-tkautopilot-admin.php:484
 msgid "Why would it help?"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:458
+#: includes/class-tkautopilot-admin.php:497
 msgid "Report a problem"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:459
+#: includes/class-tkautopilot-admin.php:498
 msgid "Send a request"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:477
+#: includes/class-tkautopilot-admin.php:516
 msgid "Language"
 msgstr ""
 
-#: includes/class-tkautopilot-admin.php:478
+#: includes/class-tkautopilot-admin.php:517
 msgid "Time"
 msgstr ""
 
@@ -383,297 +424,493 @@ msgstr ""
 msgid "The site was put back to how it was before the update, but the check afterwards still found a problem. Please look at the site."
 msgstr ""
 
-#. translators: 1: plugin, theme or "WordPress", 2: version
-#: includes/class-tkautopilot-notifier.php:109
-#, php-format
-msgid "%1$s %2$s is now on hold and will not be installed again. When a newer version comes out, it will be tried automatically."
-msgstr ""
-
 #. translators: %s: list of names
-#: includes/class-tkautopilot-notifier.php:118
+#: includes/class-tkautopilot-notifier.php:113
 #, php-format
 msgid "The other updates in the same run (%s) are being applied again now, without it."
 msgstr ""
 
 #. translators: %s: list of names
-#: includes/class-tkautopilot-notifier.php:123
+#: includes/class-tkautopilot-notifier.php:118
 #, php-format
 msgid "The other updates in the same run (%s) will be applied in the next run."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:128
-msgid "You do not need to do anything. To install the held version anyway, release it on the settings screen."
+#: includes/class-tkautopilot-notifier.php:124
+msgid "You do not need to do anything."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:131
+#: includes/class-tkautopilot-notifier.php:125
+msgid "You do not need to do anything. To have the held version tried again sooner, release it on the settings screen."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:128
+#: includes/class-tkautopilot-notifier.php:204
+#: includes/class-tkautopilot-notifier.php:223
 msgid "Details from WordPress:"
 msgstr ""
 
 #. translators: %s: plugin, theme or "WordPress"
-#: includes/class-tkautopilot-notifier.php:137
+#: includes/class-tkautopilot-notifier.php:134
 #, php-format
 msgid "Update of %s rolled back"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:145
+#: includes/class-tkautopilot-notifier.php:142
 msgid "An update broke the site, and Takumi Autopilot could not put everything back. Please check the site now."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:148
+#: includes/class-tkautopilot-notifier.php:145
 msgid "What went wrong:"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:153
+#: includes/class-tkautopilot-notifier.php:150
 msgid "Takumi Autopilot will not start another update until this has been looked at."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:155
+#: includes/class-tkautopilot-notifier.php:152
 msgid "Urgent: a rollback did not complete"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:161
-msgid "An update run was interrupted and undone"
-msgstr ""
-
-#: includes/class-tkautopilot-notifier.php:163
+#: includes/class-tkautopilot-notifier.php:159
 msgid "An update run stopped before it finished - usually because the server ended the process. To be safe, the site was put back to how it was before the run started."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:164
+#. translators: %s: plugin, theme or "WordPress"
+#: includes/class-tkautopilot-notifier.php:163
+#, php-format
+msgid "It stopped while %s was being updated."
+msgstr ""
+
+#. translators: 1: plugin, theme or "WordPress", 2: date
+#: includes/class-tkautopilot-notifier.php:168
+#, php-format
+msgid "This has now happened more than once with %1$s, so that update is on hold until %2$s. The other updates go ahead without it."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:173
+msgid "The run will be tried again within the hour."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:175
 msgid "The updates will be tried again in the next run. If this keeps happening, the server may be stopping long requests; running WordPress cron from the server (or WP-CLI) avoids that."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:170
+#: includes/class-tkautopilot-notifier.php:178
+msgid "An update run was interrupted and undone"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:184
+msgid "WordPress"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:185
+msgid "plugins"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:186
+msgid "themes"
+msgstr ""
+
+#. translators: %s: date and time
+#: includes/class-tkautopilot-notifier.php:195
+#, php-format
+msgid "Since %s, Takumi Autopilot has not been able to ask WordPress.org whether there are updates. Until it can, nothing is updated - and it will not pretend that everything is up to date."
+msgstr ""
+
+#. translators: %s: list such as "WordPress, plugins, themes"
+#: includes/class-tkautopilot-notifier.php:201
+#, php-format
+msgid "The check that failed: %s."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:208
+msgid "It keeps trying several times a day. If this message comes back, the server is probably not allowed to connect to api.wordpress.org; your host can change that."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:210
+msgid "Could not check for updates"
+msgstr ""
+
+#. translators: %s: site address
+#: includes/class-tkautopilot-notifier.php:218
+#, php-format
+msgid "Takumi Autopilot did not update the site, because the server could not open the site's own address (%s)."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:227
+msgid "Before and after every update, Takumi Autopilot loads a few pages of the site to see whether it still works. Without that it cannot tell a good update from one that broke the site, so it does not update at all. Visitors may well see the site normally."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:228
+msgid "This is usually a firewall, a DNS setting or a password on the whole site. Ask your host to let the server make requests to its own address (loopback requests). Tools > Site Health shows the same problem."
+msgstr ""
+
+#. translators: %s: list of names
+#: includes/class-tkautopilot-notifier.php:232
+#, php-format
+msgid "Waiting to be updated: %s."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:235
+msgid "The site cannot reach itself; updates are paused"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:241
+msgid "These updates are available, but cannot be installed automatically:"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:254
+msgid "Everything else is updated as usual. You will not be told about these again unless something changes."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:256
+msgid "Some updates need you"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:262
 msgid "An update run was stopped and undone"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:172
+#: includes/class-tkautopilot-notifier.php:264
 msgid "An update run was stopped before it finished, and the site was put back to how it was before the run started."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:179
+#: includes/class-tkautopilot-notifier.php:271
 msgid "Updates could not run"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:181
+#: includes/class-tkautopilot-notifier.php:273
 msgid "An update run failed before anything on the site was changed. The site was not touched."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:188
+#: includes/class-tkautopilot-notifier.php:280
 msgid "Takumi Autopilot did not update the site, because on this server it could not guarantee that a failed update can be rolled back:"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:195
+#: includes/class-tkautopilot-notifier.php:287
 msgid "Until this is fixed, WordPress's own automatic updates are left in charge, exactly as if Takumi Autopilot were not installed."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:197
+#: includes/class-tkautopilot-notifier.php:289
 msgid "Automatic updates are paused"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:203
+#: includes/class-tkautopilot-notifier.php:295
 msgid "Takumi Autopilot did not update the site, because the site already had errors before any update:"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:207
+#: includes/class-tkautopilot-notifier.php:299
 msgid "Updating a site that is already failing would make it impossible to tell whether an update made things worse. Updates resume once the pages above work again."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:209
+#: includes/class-tkautopilot-notifier.php:301
 msgid "The site has errors; updates are paused"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:215
+#: includes/class-tkautopilot-notifier.php:307
 msgid "Updates are stopped until a failed rollback is looked at"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:217
+#: includes/class-tkautopilot-notifier.php:309
 msgid "An earlier rollback did not complete. Takumi Autopilot will not start new updates until the site has been checked and the problem cleared on the settings screen."
 msgstr ""
 
 #. translators: %s: plugin, theme or "WordPress"
-#: includes/class-tkautopilot-notifier.php:225
+#: includes/class-tkautopilot-notifier.php:318
+#, php-format
+msgid "%s was not updated"
+msgstr ""
+
+#. translators: %s: plugin, theme or "WordPress"
+#: includes/class-tkautopilot-notifier.php:324
+#, php-format
+msgid "WordPress refused to install the update for %s. Nothing on the site was changed."
+msgstr ""
+
+#. translators: %s: plugin, theme or "WordPress"
+#: includes/class-tkautopilot-notifier.php:334
 #, php-format
 msgid "%s keeps failing to update"
 msgstr ""
 
 #. translators: %s: plugin, theme or "WordPress"
-#: includes/class-tkautopilot-notifier.php:231
+#: includes/class-tkautopilot-notifier.php:340
 #, php-format
 msgid "%s could not be updated several runs in a row. The site was not affected."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:240
+#: includes/class-tkautopilot-notifier.php:349
 msgid "Automatic updates have not run for a while"
 msgstr ""
 
 #. translators: %d: number of days
-#: includes/class-tkautopilot-notifier.php:244
+#: includes/class-tkautopilot-notifier.php:353
 #, php-format
 msgid "Takumi Autopilot has not been able to run for %d day."
 msgid_plural "Takumi Autopilot has not been able to run for %d days."
 msgstr[0] ""
 msgstr[1] ""
 
-#: includes/class-tkautopilot-notifier.php:247
-msgid "Scheduled tasks in WordPress only run when someone visits the site, or when the server runs them. If the site has few visitors, ask your host to run WordPress cron every few minutes."
+#: includes/class-tkautopilot-notifier.php:356
+msgid "Takumi Autopilot is started by WordPress's scheduled tasks and, if those do not run, by the next visit to the site. Neither has happened: either nobody visited the site in that time, or the server cannot make requests to its own address."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:257
+#: includes/class-tkautopilot-notifier.php:357
+msgid "To make it independent of visits, ask your host to call wp-cron.php every few minutes with a real cron job, or to run \"wp takumi-autopilot run\" once a day."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:367
 msgid "Updates applied"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:257
+#: includes/class-tkautopilot-notifier.php:367
 msgid "Checked for updates"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:258
+#: includes/class-tkautopilot-notifier.php:368
 msgid "Nothing needed updating."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:263
+#: includes/class-tkautopilot-notifier.php:373
 msgid "An email could not be sent"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:264
+#: includes/class-tkautopilot-notifier.php:374
 msgid "WordPress could not send a problem report by email. Check that this site can send email."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:279
+#. translators: 1: plugin, theme or "WordPress", 2: version
+#: includes/class-tkautopilot-notifier.php:399
+#, php-format
+msgid "%1$s %2$s is now on hold. When a newer version comes out, it will be tried automatically."
+msgstr ""
+
+#. translators: 1: plugin, theme or "WordPress", 2: version
+#: includes/class-tkautopilot-notifier.php:410
+#, php-format
+msgid "%1$s %2$s has been set aside. Once the other updates are in, it gets a second try on its own, to rule out a coincidence."
+msgstr ""
+
+#. translators: 1: plugin, theme or "WordPress", 2: version
+#: includes/class-tkautopilot-notifier.php:413
+#, php-format
+msgid "%1$s %2$s has been set aside. In the next run it gets a second try on its own, to rule out a coincidence."
+msgstr ""
+
+#. translators: %d: number of tries, 2 or more
+#: includes/class-tkautopilot-notifier.php:422
+#, php-format
+msgid "This version has now been tried %d times, and each time it had to be undone."
+msgstr ""
+
+#. translators: 1: plugin, theme or "WordPress", 2: version, 3: date
+#: includes/class-tkautopilot-notifier.php:426
+#, php-format
+msgid "%1$s %2$s is on hold until %3$s, when it will be tried again - whatever stood in its way may have changed by then. If a newer version comes out first, that one is installed instead."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:454
+msgid "it is under version control (Git or similar), so updating it would overwrite your working copy"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:456
+msgid "the new version needs a newer WordPress, PHP or database than this site has"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:458
+msgid "its update server offers no download for this site - usually a licence that has expired or has not been entered"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:460
+msgid "WordPress may not write to the folder it is in without FTP details - ask your host to let PHP write there"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:473
+msgid "Automatic updates are switched off on this site, in wp-config.php or by another plugin."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:475
+msgid "WordPress cannot write to the folder this update goes into without FTP details. Ask your host to let PHP write to the WordPress folders."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:477
+msgid "The folder is under version control (Git or similar), and WordPress does not overwrite a working copy."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:479
+msgid "Another plugin, or the host, forbids automatic updates for it."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:481
+msgid "The new version needs a newer PHP or database than this server has."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:483
+msgid "Another update was running at the same moment. It will be tried again in the next run."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:485
+msgid "WordPress gave no reason. It will be tried again in the next run."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:493
 msgid "translations"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:306
+#: includes/class-tkautopilot-notifier.php:520
 msgid "Home page"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:307
+#: includes/class-tkautopilot-notifier.php:521
 msgid "Latest post"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:308
+#: includes/class-tkautopilot-notifier.php:522
 msgid "Login page"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:309
+#: includes/class-tkautopilot-notifier.php:523
 msgid "REST API"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:310
+#: includes/class-tkautopilot-notifier.php:524
 msgid "Dashboard"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:311
+#: includes/class-tkautopilot-notifier.php:525
 msgid "WordPress's own check right after the update"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:323
+#: includes/class-tkautopilot-notifier.php:537
 msgid "did not respond"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:325
+#: includes/class-tkautopilot-notifier.php:539
 msgid "PHP fatal error"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:327
+#: includes/class-tkautopilot-notifier.php:541
 msgid "the page did not finish loading"
 msgstr ""
 
 #. translators: %d: HTTP status code
-#: includes/class-tkautopilot-notifier.php:330
+#: includes/class-tkautopilot-notifier.php:544
 #, php-format
 msgid "server error (HTTP %d)"
 msgstr ""
 
 #. translators: %d: HTTP status code
-#: includes/class-tkautopilot-notifier.php:333
+#: includes/class-tkautopilot-notifier.php:547
 #, php-format
 msgid "now answers HTTP %d"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:335
+#: includes/class-tkautopilot-notifier.php:549
 msgid "asks for a database update"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:337
+#: includes/class-tkautopilot-notifier.php:551
 msgid "the database could not be updated for the new version"
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:351
+#: includes/class-tkautopilot-notifier.php:553
+msgid "the update did not finish, more than once"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:555
+msgid "the update stopped with a PHP error"
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:569
 msgid "This is a multisite network, which is not supported yet."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:353
+#: includes/class-tkautopilot-notifier.php:572
+msgid "A plugin or the host has switched off file changes on this site (the file_mod_allowed filter), so WordPress may not update anything."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:574
 msgid "DISALLOW_FILE_MODS is set in wp-config.php, so WordPress may not change files at all."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:355
+#: includes/class-tkautopilot-notifier.php:577
+msgid "A plugin or the host has switched off automatic updates on this site (the automatic_updater_disabled filter). Takumi Autopilot respects that decision. Look for a plugin or a must-use plugin that disables updates."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:579
 msgid "AUTOMATIC_UPDATER_DISABLED is set in wp-config.php. Takumi Autopilot respects that decision. Remove it to let Takumi Autopilot update the site."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:357
+#. translators: %s: folder paths
+#: includes/class-tkautopilot-notifier.php:583
+#, php-format
+msgid "WordPress cannot write to %s directly and would ask for FTP details, which an unattended update cannot answer. Ask your host to let PHP write to the WordPress folders."
+msgstr ""
+
+#: includes/class-tkautopilot-notifier.php:585
 msgid "WordPress cannot write files directly and would ask for FTP details, which an unattended update cannot answer. Ask your host to let PHP write to the WordPress folder."
 msgstr ""
 
 #. translators: %s: folder path
-#: includes/class-tkautopilot-notifier.php:360
+#: includes/class-tkautopilot-notifier.php:588
 #, php-format
 msgid "The working folder %s could not be created or is not writable."
 msgstr ""
 
 #. translators: %s: file path
-#: includes/class-tkautopilot-notifier.php:363
+#: includes/class-tkautopilot-notifier.php:591
 #, php-format
 msgid "The guard file %s could not be written, so a broken plugin could still be loaded during an update."
 msgstr ""
 
 #. translators: %s: folder paths
-#: includes/class-tkautopilot-notifier.php:366
+#: includes/class-tkautopilot-notifier.php:594
 #, php-format
 msgid "Files cannot be moved instantly between the working folder and %s (they are probably on different disks), so a rollback would not be instant."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:369
+#: includes/class-tkautopilot-notifier.php:597
 msgid "Some of the site's database tables have triggers, which a rollback would lose."
 msgstr ""
 
-#: includes/class-tkautopilot-notifier.php:371
+#: includes/class-tkautopilot-notifier.php:599
 msgid "The database user is not allowed to create, rename and drop tables, which a rollback needs."
 msgstr ""
 
 #. translators: 1: space needed, 2: space free
-#: includes/class-tkautopilot-notifier.php:375
+#: includes/class-tkautopilot-notifier.php:603
 #, php-format
 msgid "Not enough disk space for the restore point: %1$s needed, %2$s free."
 msgstr ""
 
-#: includes/class-tkautopilot-runner.php:139
+#: includes/class-tkautopilot-runner.php:318
 msgid "No handler is registered for this job type."
 msgstr ""
 
 #. translators: 1: number of attempts, 2: last error message
-#: includes/class-tkautopilot-runner.php:255
+#: includes/class-tkautopilot-runner.php:448
 #, php-format
 msgid "Stopped after %1$d attempts at the same point. Last error: %2$s"
 msgstr ""
 
-#: includes/class-tkautopilot-runner.php:257
+#: includes/class-tkautopilot-runner.php:450
 msgid "the process ended without reporting one."
 msgstr ""
 
-#: includes/class-tkautopilot-runner.php:363
+#: includes/class-tkautopilot-runner.php:578
 msgid "Invalid job."
 msgstr ""
 
-#: includes/class-tkautopilot-scheduler.php:41
+#: includes/class-tkautopilot-scheduler.php:73
 msgid "Every five minutes (Takumi Autopilot)"
 msgstr ""
 
-#: includes/class-tkautopilot-scheduler.php:210
+#: includes/class-tkautopilot-scheduler.php:374
 msgid "Update on hold (Takumi Autopilot)"
 msgstr ""
 
-#: includes/class-tkautopilot-scheduler.php:212
+#: includes/class-tkautopilot-scheduler.php:376
 msgid "Updated by Takumi Autopilot"
 msgstr ""
 

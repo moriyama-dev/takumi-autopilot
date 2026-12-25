@@ -9,7 +9,7 @@ English | [日本語](README.ja.md)
 ![PHP](https://img.shields.io/badge/PHP-7.4%2B-777BB4?style=flat&logo=php&logoColor=white)
 ![WordPress](https://img.shields.io/badge/WordPress-6.7%2B-21759B?style=flat&logo=wordpress&logoColor=white)
 ![License](https://img.shields.io/badge/License-GPLv2-blue?style=flat)
-![Version](https://img.shields.io/badge/version-0.1.0-green?style=flat)
+![Version](https://img.shields.io/badge/version-0.2.0-green?style=flat)
 
 ---
 
@@ -17,7 +17,12 @@ English | [日本語](README.ja.md)
 
 Plenty of plugins say they keep a site updated. In practice something is always left over: major WordPress versions, themes, the plugin that broke the site last time and was switched off by hand. And when an update does break the site, putting it back is still somebody's job.
 
-Takumi Autopilot is built around one rule: **an update is only started if it can be undone, and it is undone automatically if it breaks the site.**
+Worse, when an update does not happen, nothing says so. Another plugin switched the updater off, the server could not reach WordPress.org that night, a folder turned out to be read-only - and the site stays on the old version until somebody happens to look.
+
+Takumi Autopilot is built around two rules:
+
+1. **An update is only started if it can be undone, and it is undone automatically if it breaks the site.**
+2. **An update that was not installed is never passed over in silence.** The reason is found, shown on the settings screen and sent in one email.
 
 ## What a run does
 
@@ -28,7 +33,8 @@ Takumi Autopilot is built around one rule: **an update is only started if it can
 | Maintenance page | Visitors get HTTP 503 with `Retry-After`. Nothing they do can be lost by a rollback. |
 | Restore point | Every table is copied inside the same database. The folders the updates write to are copied (plugins and themes are hard-linked where possible: no extra space). |
 | Update, check, repeat | One item at a time, installed by WordPress's own updater, each followed by the same checks. |
-| Rollback | One atomic `RENAME TABLE` for the database, `rename()` for the folders. The update that broke the site is held until a newer version comes out; everything else is applied again without it. |
+| Rollback | A failed check is repeated first, so one slow answer does not undo a good update. Then: one atomic `RENAME TABLE` for the database, `rename()` for the folders. Everything else is applied again without the update that broke the site, which then gets a second try on its own. |
+| Hold | An update that failed twice is put on hold and tried again after a week, then at longer intervals. A newer version is installed as soon as it comes out. |
 | Done | Restore point deleted, visitors let back in. One email if — and only if — something needed your attention. |
 
 ## What it catches that WordPress alone does not
@@ -38,7 +44,24 @@ Since 6.6, WordPress puts a plugin's files back if the plugin causes a fatal err
 - the **database** — changes a broken update already made are undone too;
 - **core, themes and translations**, not only plugins;
 - the **dashboard, login page, REST API and latest post**, not only the home page;
-- **holding back** the broken version and finishing everything else without it.
+- **holding back** the broken version, finishing everything else without it, and trying the held one again later.
+
+## When an update does not go in
+
+WordPress's own updater has many reasons for skipping an update and mentions none of them. Each one is checked for and reported:
+
+| What is in the way | What Takumi Autopilot does |
+|---|---|
+| WordPress.org cannot be reached | Does not treat it as "nothing to update". Tries again within the hour; emails after a day of it. |
+| Automatic updates switched off in `wp-config.php`, or by another plugin or the host through a filter | Respects the decision, pauses, and says which switch it was. |
+| The WordPress folder (or the plugins or themes folder) is read-only | Skips only the updates that go into that folder and installs the rest. |
+| An update is announced without a download (a paid plugin whose licence has lapsed) | Lists it as needing you; keeps updating everything else. |
+| A plugin or theme is under version control, or needs a newer PHP | The same. |
+| WordPress declines an update for another reason | Looks up which of its conditions said no and reports it. |
+| The server cannot request its own pages | Pauses, because the site could not be checked before and after an update, and explains what to ask the host. |
+| WP-Cron is switched off, or the scheduled event has been deleted | The first page view after the run is overdue starts it, and the event is put back. |
+| A background request never arrives | The request that is still running carries on by itself. |
+| The server kills the process in the middle of an update | The next visit rolls back; the run is repeated within the hour. An update that stops the run twice is put on hold so the others can go ahead. |
 
 ## Installation
 
@@ -64,9 +87,9 @@ A plugin installed from GitHub is not updated automatically. Pull or download ag
 
 ### After activation
 
-Nothing to set up. Updates run every night at 03:00 site time. **Tools → Takumi Autopilot** shows what is happening and lets you change the time and the email address.
+Nothing to set up. Updates run every night at 03:00 site time. **Tools → Takumi Autopilot** shows what is happening - including every update that is waiting and why - and lets you change the time and the email address.
 
-For the most reliable runs, call it from the server's cron instead of relying on visits to the site:
+The run is started by WordPress's scheduled tasks, and by the next page view if those do not run. On a site that may go days without a single visit, call it from the server's cron instead:
 
 ```bash
 # Every night at 03:00
@@ -78,8 +101,9 @@ For the most reliable runs, call it from the server's cron instead of relying on
 | Command | What it does |
 |---|---|
 | `wp takumi-autopilot run` | Run now and wait. Exit status 1 if anything was rolled back. |
+| `wp takumi-autopilot status` | Show whether updates are running, when they last ran, and every update that is waiting, with the reason. |
 | `wp takumi-autopilot check` | Show what would be updated, run the safety checks and the health check. Changes nothing. |
-| `wp takumi-autopilot held` | List updates on hold. |
+| `wp takumi-autopilot held` | List updates on hold, with the number of tries and the date of the next one. |
 | `wp takumi-autopilot release <key>` | Let a held update be tried again. |
 
 ## Limits
@@ -98,7 +122,7 @@ bin/dev-site.sh check   # Plugin Check and debug.log
 bin/dev-site.sh down    # remove the containers and volumes
 ```
 
-The tests install three fixture plugins and offer a 2.0.0 update for each: one that is fine, one that changes the database and then dies with a fatal error, and one that breaks only the dashboard. They check that only the good update stays, that the database change is undone, that a run left half-way is rolled back by the next visit, and that nothing is left behind.
+The tests install three fixture plugins and offer a 2.0.0 update for each: one that is fine, one that changes the database and then dies with a fatal error, and one that breaks only the dashboard. They check that only the good update stays, that the database change is undone, that a run left half-way is rolled back by the next visit, and that nothing is left behind. They also put things in the way on purpose - WordPress.org blocked, the updater switched off half-way through a run, WP-Cron disabled and its event deleted, a background request that never arrives, an update without a download - and check that the run either finishes anyway or says exactly what stopped it. A real WordPress update from WordPress.org is rolled back and applied as part of the same run.
 
 ## License
 

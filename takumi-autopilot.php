@@ -3,7 +3,7 @@
  * Plugin Name:       Takumi Autopilot - Auto Updates with Backup & Rollback
  * Plugin URI:        https://github.com/moriyama-dev/takumi-autopilot
  * Description:       Updates WordPress core, plugins, themes and translations on its own. Takes a restore point (database and files) first, checks the site after every update, and rolls everything back automatically if something breaks. Emails you only when there is a problem.
- * Version:           0.1.0
+ * Version:           0.2.0
  * Requires at least: 6.7
  * Requires PHP:      7.4
  * Author:            Yoshiro Moriyama (Takumi Web Services)
@@ -18,7 +18,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'TKAUTOPILOT_VERSION', '0.1.0' );
+define( 'TKAUTOPILOT_VERSION', '0.2.0' );
 define( 'TKAUTOPILOT_PLUGIN_FILE', __FILE__ );
 define( 'TKAUTOPILOT_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TKAUTOPILOT_PLUGIN_URL', plugin_dir_url( __FILE__ ) );

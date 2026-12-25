@@ -9,7 +9,7 @@ English | [日本語](README.ja.md)
 ![PHP](https://img.shields.io/badge/PHP-7.4%2B-777BB4?style=flat&logo=php&logoColor=white)
 ![WordPress](https://img.shields.io/badge/WordPress-6.7%2B-21759B?style=flat&logo=wordpress&logoColor=white)
 ![License](https://img.shields.io/badge/License-GPLv2-blue?style=flat)
-![Version](https://img.shields.io/badge/version-0.2.0-green?style=flat)
+![Version](https://img.shields.io/badge/version-0.2.1-green?style=flat)
 
 ---
 
@@ -55,12 +55,16 @@ WordPress's own updater has many reasons for skipping an update and mentions non
 | WordPress.org cannot be reached | Does not treat it as "nothing to update". Tries again within the hour; emails after a day of it. |
 | Automatic updates switched off in `wp-config.php`, or by another plugin or the host through a filter | Respects the decision, pauses, and says which switch it was. |
 | The WordPress folder (or the plugins or themes folder) is read-only | Skips only the updates that go into that folder and installs the rest. |
+| Single files or folders of a plugin, a theme or WordPress belong to another user (typical after files were copied to the server by hand) | Skips only that update, names one of the files and how many there are. Unreadable translation files do not count: nobody needs them for a rollback. |
 | An update is announced without a download (a paid plugin whose licence has lapsed) | Lists it as needing you; keeps updating everything else. |
-| A plugin or theme is under version control, or needs a newer PHP | The same. |
+| The whole site is in a Git (or similar) repository, even one further up the folder tree - WordPress then declines every update without a word | Pauses before the maintenance page goes up, and names the folder. WordPress's `automatic_updates_is_vcs_checkout` filter overrides it. |
+| A plugin or theme is under version control, or needs a newer PHP | Lists it as needing you; keeps updating everything else. |
 | WordPress declines an update for another reason | Looks up which of its conditions said no and reports it. |
 | The server cannot request its own pages | Pauses, because the site could not be checked before and after an update, and explains what to ask the host. |
 | WP-Cron is switched off, or the scheduled event has been deleted | The first page view after the run is overdue starts it, and the event is put back. |
 | A background request never arrives | The request that is still running carries on by itself. |
+| The run itself had to stop | Everything is put back, and the settings screen and `status` say when and why it stopped and what is still waiting. |
+| The email cannot be sent | Kept and tried again every hour, a few times. Emails are sent from a request with all plugins loaded, so an SMTP plugin is used. |
 | The server kills the process in the middle of an update | The next visit rolls back; the run is repeated within the hour. An update that stops the run twice is put on hold so the others can go ahead. |
 
 ## Installation
@@ -100,9 +104,9 @@ The run is started by WordPress's scheduled tasks, and by the next page view if 
 
 | Command | What it does |
 |---|---|
-| `wp takumi-autopilot run` | Run now and wait. Exit status 1 if anything was rolled back. |
+| `wp takumi-autopilot run` | Run now and wait. Exit status 1 if anything was rolled back or the run could not finish. |
 | `wp takumi-autopilot status` | Show whether updates are running, when they last ran, and every update that is waiting, with the reason. |
-| `wp takumi-autopilot check` | Show what would be updated, run the safety checks and the health check. Changes nothing. |
+| `wp takumi-autopilot check` | Show what would be updated, run the safety checks and the health check. Changes nothing. Run it as the web server's user to see what a nightly run sees; it warns you if you did not. |
 | `wp takumi-autopilot held` | List updates on hold, with the number of tries and the date of the next one. |
 | `wp takumi-autopilot release <key>` | Let a held update be tried again. |
 

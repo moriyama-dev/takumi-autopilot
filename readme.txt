@@ -4,7 +4,7 @@ Tags: auto updates, rollback, backup, maintenance, updates
 Requires at least: 6.7
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.2.0
+Stable tag: 0.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -57,7 +57,9 @@ WordPress's own updater has many reasons for not installing an update, and it me
 * **WordPress.org could not be reached.** That is not the same as "nothing to update". The check is repeated within the hour, and if it keeps failing for a day you are told.
 * **Automatic updates are switched off** - by `AUTOMATIC_UPDATER_DISABLED` or `DISALLOW_FILE_MODS` in `wp-config.php`, or by another plugin or the host doing the same through a filter. The decision is respected, and you are told which of the two it was.
 * **A folder is read-only.** If the host keeps the WordPress folder read-only, only the WordPress update is held back; plugins, themes and translations are still updated.
+* **Files belong to another user** - typical after a site was copied to the server by hand. Only the updates that would have to replace those files are held back, and one of the files is named.
 * **An update has no download** - typically a paid plugin whose licence has run out or was never entered.
+* **The whole site is in a Git (or similar) repository** - even one further up the folder tree. WordPress then declines every update. You are told which folder it is, and the site is not closed for a run that could not install anything.
 * **A plugin or theme is under version control,** or needs a newer PHP than the server has.
 * **WordPress declined an update** for any other reason. The reason is looked up and shown.
 * **The server cannot request its own pages,** so the site cannot be checked before and after an update.
@@ -129,6 +131,18 @@ Yes, but outside a run: a run cannot replace its own code while it is running. T
 No. It requests pages of your own site to check them, and to start or continue a run. Update information and packages come from WordPress.org through WordPress's own update functions, as they would without this plugin. The "Report a problem" and "Send a request" links on the settings screen open GitHub only when you click them, and send nothing by themselves.
 
 == Changelog ==
+
+= 0.2.1 =
+* Checks beforehand whether the web server may read and replace the files of each update. An update it cannot replace is listed with the name of a file, and the others are installed. Before, one such file stopped the whole run.
+* Notices before the run starts that the whole site is in a Git (or similar) repository, where WordPress declines every automatic update, and names the folder. Before, the maintenance page went up for nothing.
+* A translation file the web server cannot read no longer stops a run. It stays where it is, also after a rollback.
+* The settings screen and `wp takumi-autopilot status` say when the last run had to stop, why, and what is still waiting.
+* Emails are sent from a request with the site's other plugins loaded, so that a plugin that sends email through SMTP is used. An email that cannot be sent is kept and tried again.
+* While an update is being checked, WordPress no longer sends its own "technical issue" email about an error that is undone moments later.
+* While WordPress itself is updated or rolled back by the command `wp takumi-autopilot run`, visitors see the maintenance page all the way through. Before, the page could give way to an error for a second or two.
+* Folders keep their exact permissions after a rollback.
+* `wp takumi-autopilot check` says so when it is run as another user than the web server's, because the result can differ.
+* `wp takumi-autopilot run` no longer exits with status 1 only because an update needs a person.
 
 = 0.2.0 =
 * An update on hold is tried again: once more in the same night on its own, then after a week, and at longer intervals after that. A newer version is still installed as soon as it comes out.

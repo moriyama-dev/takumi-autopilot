@@ -61,6 +61,9 @@ class TKAutopilot_Preflight {
 			$checks['updater_disabled'] = self::pass();
 		}
 
+		$repository                = self::site_repository();
+		$checks['version_control'] = null === $repository ? self::pass() : self::fail( array( 'path' => $repository ) );
+
 		// WordPress asks this once for each folder an update goes into, and
 		// quietly skips the update when the answer is no. A wp-content that
 		// PHP may write to says nothing about the WordPress folder itself,
@@ -106,6 +109,33 @@ class TKAutopilot_Preflight {
 			'ok'     => $ok,
 			'checks' => $checks,
 		);
+	}
+
+	/**
+	 * The repository the whole site lives in, if there is one.
+	 *
+	 * WordPress looks for one in its own folder and in every folder above
+	 * it, and then declines all automatic updates without a word. A
+	 * repository somebody once made two levels up is enough. So this is
+	 * asked before the maintenance page goes up, not found out behind it.
+	 *
+	 * @return string|null Path; '' when only a plugin says so; null when there is none.
+	 */
+	private static function site_repository() {
+		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		$updater = new WP_Automatic_Updater();
+		if ( ! $updater->is_vcs_checkout( ABSPATH ) ) {
+			return null;
+		}
+
+		$dir = untrailingslashit( wp_normalize_path( ABSPATH ) );
+		while ( true ) {
+			$found = TKAutopilot_Pending::vcs_folder( rtrim( $dir, '/' ) );
+			if ( '' !== $found || dirname( $dir ) === $dir ) {
+				return $found;
+			}
+			$dir = dirname( $dir );
+		}
 	}
 
 	private static function pass( array $data = array() ) {

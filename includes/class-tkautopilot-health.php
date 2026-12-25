@@ -97,6 +97,30 @@ class TKAutopilot_Health {
 	}
 
 	/**
+	 * Seconds until the web server is sure to have noticed that a file has
+	 * changed. Its own setting, reported along with the answer to
+	 * reset_web_opcache(); until then, PHP's default and one to spare.
+	 *
+	 * @var int
+	 */
+	private static $web_lag = 3;
+
+	/**
+	 * Wait until the web server runs the core files that are on disk now.
+	 *
+	 * Only needed where this process cannot empty the web server's OPcache
+	 * itself, which is the case on the command line. For a second or two
+	 * the web server would mix files it compiled before the change with
+	 * files it reads after it, and a WordPress made of two versions dies
+	 * before it gets as far as this plugin's maintenance page. The caller
+	 * has WordPress's own .maintenance file in place while this waits: that
+	 * one is looked at before most of WordPress is loaded.
+	 */
+	public static function wait_for_web_server() {
+		sleep( min( 30, self::$web_lag ) );
+	}
+
+	/**
 	 * Ask the web server to empty its OPcache, so the checks run the code
 	 * that is on disk now. See TKAutopilot_Guard::reset_opcache().
 	 *
@@ -123,7 +147,10 @@ class TKAutopilot_Health {
 		);
 
 		$body = is_wp_error( $response ) ? '' : wp_remote_retrieve_body( $response );
-		$result = preg_match( '/^tkautopilot-opcache:(\w+)/', $body, $m ) ? $m[1] : 'failed';
+		$result = preg_match( '/^tkautopilot-opcache:(\w+):(\d+)/', $body, $m ) ? $m[1] : 'failed';
+		if ( 'failed' !== $result ) {
+			self::$web_lag = (int) $m[2];
+		}
 
 		// When the cache cannot be emptied, wait out the default
 		// revalidation interval instead. Not a guarantee on a server with

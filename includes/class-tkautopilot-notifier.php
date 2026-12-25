@@ -3,9 +3,13 @@
  * Emails about problems, and only about problems.
  *
  * The window queues events in an outbox (see TKAutopilot_Window::record()).
- * They are sent from an ordinary request later on, for two reasons: some
- * are queued at must-use time, before wp_mail() exists, and an email should
- * not hold up a rollback.
+ * They are sent from an ordinary request later on, for three reasons: some
+ * are queued at must-use time, before wp_mail() exists; an email should not
+ * hold up a rollback; and the requests that do the updating run without the
+ * site's other plugins. One of those is often the plugin that makes email
+ * work at all, by sending it through SMTP. Without it WordPress falls back
+ * to the server's own mail program, which may not exist, or whose mail is
+ * thrown away as spam - and the one message that mattered is lost.
  *
  * This class is also where event codes become sentences, for the emails and
  * for the activity log on the settings screen.
@@ -17,7 +21,16 @@ defined( 'ABSPATH' ) || exit;
 
 class TKAutopilot_Notifier {
 
+	const SEND_HOOK = 'tkautopilot_send_mail';
+
+	/** How often an email is tried before it is given up. */
+	const MAX_TRIES = 5;
+
+	/** Seconds between two tries. */
+	const TRY_EVERY = 3000;
+
 	public static function init() {
+		add_action( self::SEND_HOOK, array( __CLASS__, 'flush' ) );
 		add_action( 'admin_init', array( __CLASS__, 'flush' ) );
 		add_action( TKAutopilot_Scheduler::TICK_HOOK, array( __CLASS__, 'flush' ), 20 );
 		add_action( 'tkautopilot_job_finished', array( __CLASS__, 'flush' ), 20 );
@@ -32,12 +45,50 @@ class TKAutopilot_Notifier {
 			return;
 		}
 
+		if ( TKAutopilot_Guard::is_isolated() ) {
+			// Not from here: the plugin that sends the site's email is not
+			// loaded. Ask for a request in which it is. If WP-Cron is
+			// switched off, the next tick or admin page sends it.
+			if ( ! wp_next_scheduled( self::SEND_HOOK ) ) {
+				wp_schedule_single_event( time(), self::SEND_HOOK );
+			}
+			spawn_cron();
+			return;
+		}
+
 		// Empty it first. If sending dies half way, losing an email is
 		// better than sending the same one on every request from now on.
 		TKAutopilot_State::set( TKAutopilot_Window::OUTBOX_KEY, array() );
 
+		$later = array();
 		foreach ( $outbox as $entry ) {
-			self::send( $entry );
+			if ( isset( $entry['not_before'] ) && time() < (int) $entry['not_before'] ) {
+				$later[] = $entry;
+				continue;
+			}
+
+			if ( self::send( $entry ) ) {
+				TKAutopilot_State::delete( 'mail_failing_since' );
+				continue;
+			}
+
+			$entry['tries'] = isset( $entry['tries'] ) ? (int) $entry['tries'] + 1 : 1;
+			if ( 1 === $entry['tries'] ) {
+				TKAutopilot_State::log( TKAutopilot_State::LEVEL_ERROR, 'mail_failed', '', array( 'event' => $entry['event'] ) );
+				if ( ! TKAutopilot_State::get( 'mail_failing_since' ) ) {
+					TKAutopilot_State::set( 'mail_failing_since', time() );
+				}
+			}
+			if ( $entry['tries'] < self::MAX_TRIES ) {
+				$entry['not_before'] = time() + self::TRY_EVERY;
+				$later[]             = $entry;
+			}
+		}
+
+		if ( $later ) {
+			// Something may have been queued while these were being sent.
+			$new = TKAutopilot_State::get( TKAutopilot_Window::OUTBOX_KEY, array() );
+			TKAutopilot_State::set( TKAutopilot_Window::OUTBOX_KEY, array_merge( $later, is_array( $new ) ? $new : array() ) );
 		}
 	}
 
@@ -72,9 +123,7 @@ class TKAutopilot_Notifier {
 			restore_previous_locale();
 		}
 
-		if ( ! $sent ) {
-			TKAutopilot_State::log( TKAutopilot_State::LEVEL_ERROR, 'mail_failed', '', array( 'event' => $entry['event'] ) );
-		}
+		return (bool) $sent;
 	}
 
 	/**
@@ -247,7 +296,7 @@ class TKAutopilot_Notifier {
 						__( '%1$s %2$s: %3$s.', 'takumi-autopilot' ),
 						$skipped['name'],
 						$skipped['to'],
-						self::skip_text( $skipped['skip'] )
+						self::skip_text( $skipped['skip'], isset( $skipped['files'] ) ? (array) $skipped['files'] : array() )
 					);
 				}
 				$lines[] = '';
@@ -277,7 +326,7 @@ class TKAutopilot_Notifier {
 
 			case 'preflight_failed':
 				$lines = array(
-					__( 'Takumi Autopilot did not update the site, because on this server it could not guarantee that a failed update can be rolled back:', 'takumi-autopilot' ),
+					__( 'Takumi Autopilot did not update the site, because a check it makes before every run failed:', 'takumi-autopilot' ),
 					'',
 				);
 				foreach ( (array) $context['failed'] as $check => $data ) {
@@ -448,8 +497,16 @@ class TKAutopilot_Notifier {
 	 *
 	 * @param string $skip One of the TKAutopilot_Pending::SKIP_* reasons.
 	 */
-	public static function skip_text( $skip ) {
+	public static function skip_text( $skip, array $files = array() ) {
 		switch ( $skip ) {
+			case TKAutopilot_Pending::SKIP_PERMISSIONS:
+				$count = isset( $files['count'] ) ? (int) $files['count'] : 0;
+				return sprintf(
+					/* translators: 1: number of files and folders, 2: path of one of them */
+					_n( 'the web server is not allowed to read or replace %1$d of its files or folders (%2$s) - correct the owner or the permissions on the server', 'the web server is not allowed to read or replace %1$d of its files and folders (for example %2$s) - correct the owner or the permissions on the server', $count, 'takumi-autopilot' ),
+					$count,
+					isset( $files['example'] ) ? $files['example'] : ''
+				);
 			case TKAutopilot_Pending::SKIP_VCS:
 				return __( 'it is under version control (Git or similar), so updating it would overwrite your working copy', 'takumi-autopilot' );
 			case TKAutopilot_Pending::SKIP_REQUIREMENTS:
@@ -577,6 +634,12 @@ class TKAutopilot_Notifier {
 					return __( 'A plugin or the host has switched off automatic updates on this site (the automatic_updater_disabled filter). Takumi Autopilot respects that decision. Look for a plugin or a must-use plugin that disables updates.', 'takumi-autopilot' );
 				}
 				return __( 'AUTOMATIC_UPDATER_DISABLED is set in wp-config.php. Takumi Autopilot respects that decision. Remove it to let Takumi Autopilot update the site.', 'takumi-autopilot' );
+			case 'version_control':
+				if ( empty( $data['path'] ) ) {
+					return __( 'A plugin or the host says that this site is under version control (the automatic_updates_is_vcs_checkout filter), and WordPress does not update a working copy on its own.', 'takumi-autopilot' );
+				}
+				/* translators: 1: path of the .git folder, 2: name of a filter hook */
+				return sprintf( __( 'The site is under version control (%1$s), and WordPress does not update a working copy on its own. If that folder is a leftover, remove it. To have the site updated all the same, return false from the %2$s filter.', 'takumi-autopilot' ), $data['path'], 'automatic_updates_is_vcs_checkout' );
 			case 'filesystem_method':
 				if ( ! empty( $data['paths'] ) ) {
 					/* translators: %s: folder paths */

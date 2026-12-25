@@ -74,13 +74,18 @@ class TKAutopilot_Restore_Point {
 				continue;
 			}
 			$entries[] = array(
-				'live'   => $path,
-				'snap'   => $dir . '/' . count( $entries ),
-				'kind'   => is_dir( $path ) ? 'dir' : 'file',
-				'method' => $method,
-				'done'   => false,
-				'list'   => '',
-				'offset' => 0,
+				'live'    => $path,
+				'snap'    => $dir . '/' . count( $entries ),
+				'kind'    => is_dir( $path ) ? 'dir' : 'file',
+				'method'  => $method,
+				'done'    => false,
+				'list'    => '',
+				'offset'  => 0,
+				// Translations PHP cannot read are not part of the running
+				// site. They are left out of the copy and noted here, so
+				// that a rollback can carry the originals over.
+				'lenient' => wp_normalize_path( WP_LANG_DIR ) === $path,
+				'left'    => array(),
 			);
 		}
 
@@ -337,9 +342,7 @@ class TKAutopilot_Restore_Point {
 			if ( '' === $p['list'] ) {
 				$p['list'] = $p['snap'] . '.list';
 				self::write_list( $p['live'], $p['list'] );
-				if ( ! is_dir( $p['snap'] ) && ! mkdir( $p['snap'], fileperms( $p['live'] ) & 0777 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-					throw new RuntimeException( esc_html( 'mkdir_failed:' . $p['snap'] ) );
-				}
+				self::make_dir( $p['live'], $p['snap'] );
 			}
 
 			$fh = fopen( $p['list'], 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
@@ -357,9 +360,14 @@ class TKAutopilot_Restore_Point {
 				$to   = $p['snap'] . '/' . $rel;
 
 				if ( 'd' === $type ) {
-					if ( ! is_dir( $to ) && ! mkdir( $to, fileperms( $from ) & 0777 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-						fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-						throw new RuntimeException( esc_html( 'mkdir_failed:' . $to ) );
+					self::make_dir( $from, $to );
+				} elseif ( ! file_exists( $from ) && ! is_link( $from ) ) {
+					// Gone since the list was written: a log or cache file.
+					$p['offset'] = ftell( $fh );
+					continue;
+				} elseif ( ! empty( $p['lenient'] ) && 'f' === $type && ! is_readable( $from ) ) {
+					if ( ! in_array( $rel, $p['left'], true ) ) {
+						$p['left'][] = $rel;
 					}
 				} elseif ( 'l' === $type ) {
 					if ( ! is_link( $to ) ) {
@@ -376,6 +384,44 @@ class TKAutopilot_Restore_Point {
 		unset( $p );
 
 		return false;
+	}
+
+	/**
+	 * Make a folder like another one. mkdir() alone is not enough: the
+	 * process's umask takes permissions away, and a folder that a group
+	 * could write to would come back from a rollback closed to it.
+	 *
+	 * @param string $like Folder to take the permissions from.
+	 * @param string $dir  Folder to make.
+	 * @throws RuntimeException When it cannot be made.
+	 */
+	private static function make_dir( $like, $dir ) {
+		if ( is_dir( $dir ) ) {
+			return;
+		}
+		$mode = file_exists( $like ) ? fileperms( $like ) & 07777 : 0755;
+		if ( ! mkdir( $dir, $mode & 0777 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- Must work before WP_Filesystem exists.
+			throw new RuntimeException( esc_html( 'mkdir_failed:' . $dir ) );
+		}
+		@chmod( $dir, $mode ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+	}
+
+	/**
+	 * After a folder has been put back: move over the files that were left
+	 * out of its copy. Moving needs no right to read them.
+	 *
+	 * @param array  $p     Path entry of the manifest.
+	 * @param string $aside Where the live folder was moved to.
+	 */
+	private static function carry_over( array $p, $aside ) {
+		if ( empty( $p['left'] ) || ! is_dir( $aside ) || ! is_dir( $p['live'] ) ) {
+			return;
+		}
+		foreach ( $p['left'] as $rel ) {
+			if ( file_exists( $aside . '/' . $rel ) && ! file_exists( $p['live'] . '/' . $rel ) ) {
+				rename( $aside . '/' . $rel, $p['live'] . '/' . $rel ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			}
+		}
 	}
 
 	/**
@@ -506,9 +552,21 @@ class TKAutopilot_Restore_Point {
 
 		// 2. Files: move the live path aside, move the copy into place.
 		$trash = $rp['dir'] . '-trash';
+		$core  = in_array( wp_normalize_path( ABSPATH . WPINC ), array_column( $rp['paths'], 'live' ), true );
+		if ( $core ) {
+			// While the core folders are being swapped, WordPress would die
+			// before it reaches this plugin's maintenance page. Its own file
+			// is looked at earlier. It stops counting after ten minutes, so
+			// it is dated back: should this process be killed here, nothing
+			// may keep the recovery out for longer than a minute.
+			@file_put_contents( ABSPATH . '.maintenance', '<?php $upgrading = ' . ( time() - 9 * MINUTE_IN_SECONDS ) . ';' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected -- The one place WordPress looks for this file; before WP_Filesystem exists.
+		}
 		foreach ( $rp['paths'] as $i => $p ) {
 			if ( ! file_exists( $p['snap'] ) ) {
-				continue; // Never copied, or already put back.
+				// Never copied, or already put back - by an attempt that may
+				// have been cut short right after that.
+				self::carry_over( $p, $trash . '/' . $i );
+				continue;
 			}
 			if ( 'dir' === $p['kind'] && ! $p['done'] ) {
 				continue; // Half a copy is worse than the live files.
@@ -526,26 +584,27 @@ class TKAutopilot_Restore_Point {
 				$errors[] = 'move_back_failed:' . $p['live'];
 				// Put the live files back rather than leave nothing there.
 				rename( $trash . '/' . $i, $p['live'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+				continue;
 			}
-		}
-
-		// A WordPress update that was cut short leaves its own maintenance
-		// file behind, and WordPress would keep every visitor out for ten
-		// more minutes on the strength of it. The update it belonged to has
-		// just been undone.
-		foreach ( $rp['paths'] as $p ) {
-			if ( wp_normalize_path( ABSPATH . WPINC ) === $p['live'] && is_file( ABSPATH . '.maintenance' ) ) {
-				@unlink( ABSPATH . '.maintenance' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink -- Nothing may be loaded from disk here; see the docblock.
-				break;
-			}
+			self::carry_over( $p, $trash . '/' . $i );
 		}
 
 		// 3. Caches that would otherwise keep serving the version just undone.
+		$stale = 'cli' === PHP_SAPI;
 		if ( function_exists( 'opcache_reset' ) ) {
-			@opcache_reset(); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Restricted on some hosts; nothing to do about it here.
+			$stale = ! @opcache_reset() || $stale; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Restricted on some hosts; nothing to do about it here.
 		}
 		clearstatcache();
 		wp_cache_flush();
+
+		// This also removes the file of a WordPress update that was cut
+		// short, which has just been undone.
+		if ( $core ) {
+			if ( $stale ) {
+				TKAutopilot_Health::wait_for_web_server();
+			}
+			@unlink( ABSPATH . '.maintenance' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink -- Nothing may be loaded from disk here; see the docblock.
+		}
 
 		// 4. Foreign keys, which the copies did not carry. The constraint
 		// names are still taken by the moved-aside tables, so those go first.

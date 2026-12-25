@@ -37,6 +37,10 @@ if ( get_option( 'tkap_test_updater_off' ) ) {
 	add_filter( 'automatic_updater_disabled', '__return_true' );
 }
 
+if ( get_option( 'tkap_test_ignore_vcs' ) ) {
+	add_filter( 'automatic_updates_is_vcs_checkout', '__return_false' );
+}
+
 // A continuation request that leaves and never arrives.
 add_filter(
 	'pre_http_request',
@@ -123,7 +127,13 @@ add_filter( 'http_request_host_is_external', '__return_true' );
 add_filter(
 	'pre_wp_mail',
 	function ( $return, $atts ) {
-		file_put_contents( WP_CONTENT_DIR . '/tkap-mail.log', '=== ' . $atts['subject'] . "\n" . $atts['message'] . "\n", FILE_APPEND );
+		if ( get_option( 'tkap_test_mail_fails' ) ) {
+			return false;
+		}
+		// Which plugins the sending request had loaded: the one that makes
+		// email work on a real site is an ordinary plugin like these.
+		$with = in_array( WP_PLUGIN_DIR . '/tkap-good/tkap-good.php', get_included_files(), true ) ? 'with the other plugins' : 'without the other plugins';
+		file_put_contents( WP_CONTENT_DIR . '/tkap-mail.log', '=== ' . $atts['subject'] . "\n" . $atts['message'] . "\n[sent " . $with . "]\n", FILE_APPEND );
 		return true;
 	},
 	10,

@@ -8,6 +8,7 @@
 #                            update, and a real core update from WordPress.org, which needs
 #                            the internet and leaves the site in Japanese). To run only some,
 #                            name them: bin/dev-site.sh test cli_run freeze_and_expiry
+#                            (see the bottom of this file for the list)
 #   bin/dev-site.sh check    Plugin Check and debug.log
 #   bin/dev-site.sh wp ...   run a WP-CLI command against the site
 #   bin/dev-site.sh status   show the containers, volumes and network this script created
@@ -23,20 +24,26 @@
 # published port inside the container, so the site's requests to its own
 # URL (the health checks) reach it from inside as well as from outside.
 #
+# TKAUTOPILOT_DEV_NAME and TKAUTOPILOT_DEV_PORT make further sites next to the
+# first, so that test groups can run at the same time.
+#
 set -euo pipefail
 
 SLUG="takumi-autopilot"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STATE="${XDG_STATE_HOME:-${HOME}/.local/state}/${SLUG}-dev-site"
+# A second site next to the first, so that test groups can run at the same
+# time: TKAUTOPILOT_DEV_NAME=b TKAUTOPILOT_DEV_PORT=18182 bin/dev-site.sh up
+NAME="${TKAUTOPILOT_DEV_NAME:+-${TKAUTOPILOT_DEV_NAME}}"
+STATE="${XDG_STATE_HOME:-${HOME}/.local/state}/${SLUG}-dev-site${NAME}"
 PORT="${TKAUTOPILOT_DEV_PORT:-18082}"
 URL="http://127.0.0.1:${PORT}"
 
-LABEL="moriyama.test=${SLUG}"
-NET="tpa-dev-net"
-DB="tpa-dev-db"
-WP="tpa-dev-wp"
-DB_VOL="tpa-dev-db-data"
-WP_VOL="tpa-dev-wp-html"
+LABEL="moriyama.test=${SLUG}${NAME}"
+NET="tpa-dev${NAME}-net"
+DB="tpa-dev${NAME}-db"
+WP="tpa-dev${NAME}-wp"
+DB_VOL="tpa-dev${NAME}-db-data"
+WP_VOL="tpa-dev${NAME}-wp-html"
 
 DB_IMAGE="mysql:8.0"
 WP_IMAGE="wordpress:php8.3-apache"
@@ -235,11 +242,14 @@ reset_fixtures() {
 	# tick is marked as having just run.
 	wp_cli eval '
 		global $wpdb;
-		foreach ( array( "tkap_broken_schema", "tkap_test_offer", "tkap_test_nopackage", "tkap_test_updater_off", "tkap_test_drop_handover", "tkautopilot_last_kick" ) as $o ) { delete_option( $o ); }
+		foreach ( array( "tkap_broken_schema", "tkap_test_offer", "tkap_test_nopackage", "tkap_test_updater_off", "tkap_test_ignore_vcs", "tkap_test_drop_handover", "tkap_test_mail_fails", "tkautopilot_last_kick" ) as $o ) { delete_option( $o ); }
 		update_option( "tkap_test_no_cron", 1 );
 		update_option( "tkautopilot_last_tick", time() );
+		wp_clear_scheduled_hook( "tkautopilot_tick" );
+		wp_schedule_event( time() + HOUR_IN_SECONDS, "hourly", "tkautopilot_tick" );
+		wp_clear_scheduled_hook( "tkautopilot_send_mail" );
 		$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}tkap_broken_new" );
-		foreach ( array( "held", "failing", "throttle", "outbox", "last_gate", "last_started", "started_due", "last_skipped", "skip_told", "retry_after_close", "retry_held_only", "error_streak", "interrupt_streak", "soft_fail", "check_failing_since", "tick_lock", "tick_source", "kick_hash" ) as $k ) { TKAutopilot_State::delete( $k ); }
+		foreach ( array( "held", "failing", "throttle", "outbox", "last_gate", "last_started", "started_due", "last_skipped", "skip_told", "retry_after_close", "retry_held_only", "error_streak", "interrupt_streak", "soft_fail", "check_failing_since", "tick_lock", "tick_source", "kick_hash", "last_failure", "mail_failing_since" ) as $k ) { TKAutopilot_State::delete( $k ); }
 		$wpdb->query( "UPDATE {$wpdb->prefix}tkautopilot_jobs SET status = \"cancelled\" WHERE status IN ( \"pending\", \"running\" )" );
 	' >/dev/null
 	in_wp rm -f "${DOCROOT}/wp-content/tkap-mail.log" "${DOCROOT}/wp-content/tkautopilot/freeze.php"
@@ -288,6 +298,21 @@ screen_shows() { # description, text that must be on the settings screen
 	local page
 	page="$(admin_page)"
 	if grep -qF -- "$2" <<<"${page}"; then ok "$1"; else ng "$1 (not on the settings screen: $2)"; fi
+}
+
+# Ask for the home page over and over while something else runs, as visitors
+# would, and say which answers they got.
+VISITS=""
+VISITOR=""
+visitors_arrive() {
+	VISITS="$(mktemp)"
+	( while :; do curl -s -o /dev/null -m 10 -w '%{http_code}\n' "${URL}/" >>"${VISITS}"; sleep 0.1; done ) &
+	VISITOR=$!
+}
+visitors_leave() { # prints the codes, each once
+	kill "${VISITOR}" 2>/dev/null; wait "${VISITOR}" 2>/dev/null || true
+	sort -u "${VISITS}" | paste -sd' '
+	rm -f "${VISITS}"
 }
 
 last_event() { wp_cli eval '$l = TKAutopilot_State::recent_logs( 1 ); echo $l ? $l[0]->event : "none";'; }
@@ -454,7 +479,16 @@ test_run_now_over_http() {
 		sleep 2
 	done
 	expect "the window ran to the end without a browser polling it" "${open}" 0
-	wp_cli eval 'TKAutopilot_Notifier::flush();' >/dev/null
+	# The requests that do the updating leave the other plugins out, and one
+	# of those may be what makes email work. Nobody opens a page here: the
+	# email has to find its own way into a request with everything loaded.
+	for i in $(seq 1 20); do
+		[[ "$(mail_count '\[Autopilot dev\] Update of')" -ge 2 ]] && break
+		sleep 1
+	done
+	expect "WordPress does not raise its own alarm about what the health check found" "$(mail_count '\[Autopilot dev\] Your Site is Experiencing')" 0
+	expect "both emails were sent with the site's other plugins loaded" "$(mail_lines 'sent with the other plugins')" 2
+	expect "and none without them" "$(mail_lines 'sent without the other plugins')" 0
 	assert_rollback_outcome
 	rm -f "${jar}"
 }
@@ -532,6 +566,22 @@ test_when_something_is_in_the_way() {
 	screen_shows "the settings screen says updates are paused, and why" 'the automatic_updater_disabled filter'
 	wp_cli option delete tkap_test_updater_off >/dev/null
 
+	echo "  3b) the whole site is in a Git repository"
+	reset_fixtures
+	in_wp mkdir "${DOCROOT}/.git"
+	wp_cli takumi-autopilot run >/dev/null 2>&1 || true
+	expect "nothing is updated in a working copy" "$(plugin_version tkap-good)" 1.0.0
+	expect "and the site was not closed for it" "$(wp_cli eval 'echo TKAutopilot_State::get( "last_gate" )["ok"] ? "closed" : "stopped before";')" "stopped before"
+	expect "an email says updates are paused" "$(mail_count '\[Autopilot dev\] Automatic updates are paused')" 1
+	expect "and where the repository is" "$(mail_lines "under version control (${DOCROOT}/.git)")" 1
+	screen_shows "so does the settings screen" "under version control (${DOCROOT}/.git)"
+	wp_cli option update tkap_test_ignore_vcs 1 >/dev/null
+	wp_cli takumi-autopilot run >/dev/null 2>&1 || true
+	expect "with WordPress's filter the site is updated all the same" "$(plugin_version tkap-good)" 2.0.0
+	in_wp rmdir "${DOCROOT}/.git"
+	wp_cli option delete tkap_test_ignore_vcs >/dev/null
+	assert_clean_end
+
 	echo "  4) the scheduled event has gone missing, and WP-Cron is switched off"
 	reset_fixtures
 	# Nothing is due, so the tick has nothing to start: this is about whether it runs at all.
@@ -585,6 +635,72 @@ test_when_something_is_in_the_way() {
 	assert_clean_end
 }
 
+test_files_out_of_reach() {
+	echo "Files that belong to another user, and a run that cannot finish"
+	reset_fixtures
+	local out closed="${DOCROOT}/wp-content/plugins/tkap-adminbreak/closed"
+
+	echo "  1) a folder the web server may not write to"
+	wp_cli option update tkap_test_offer '["tkap-good","tkap-adminbreak"]' --format=json >/dev/null
+	in_wp sh -c "mkdir ${closed} && echo x > ${closed}/file.txt && chown -R root:root ${closed} && chmod 755 ${closed}"
+	out="$(wp_cli takumi-autopilot run 2>&1)" && ok "the run exits 0" || { ng "the run failed:"; printf '%s\n' "${out}"; }
+	expect "the other plugin is updated all the same" "$(plugin_version tkap-good)" 2.0.0
+	expect "the one with the closed folder is left alone" "$(plugin_version tkap-adminbreak)" 1.0.0
+	expect "an email says that an update needs somebody" "$(mail_count '\[Autopilot dev\] Some updates need you')" 1
+	expect "and names the folder" "$(mail_lines 'wp-content/plugins/tkap-adminbreak/closed')" 1
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	[[ "${out}" == *"needs you"* && "${out}" == *"tkap-adminbreak/closed"* ]] && ok "so does status" || { ng "status does not mention it:"; printf '%s\n' "${out}"; }
+	screen_shows "and the settings screen" 'is not allowed to read or replace'
+	assert_clean_end
+	in_wp chown -R www-data:www-data "${closed}"
+	expect "once the owner is corrected it is offered again" "$(wp_cli eval '$p = TKAutopilot_Pending::collect(); echo implode( ",", array_column( $p["items"], "id" ) );')" tkap-adminbreak/tkap-adminbreak.php
+	in_wp sh -c "echo x > ${closed}/secret.txt && chown root:root ${closed}/secret.txt && chmod 600 ${closed}/secret.txt"
+	expect "a file that cannot be read keeps it out as well" "$(wp_cli eval '$p = TKAutopilot_Pending::collect(); echo implode( ",", array_column( $p["skipped"], "skip" ) );')" permissions
+
+	echo "  2) a run that stops half way, on a site that cannot send email"
+	reset_fixtures
+	wp_cli option update tkap_test_offer '["tkap-good"]' --format=json >/dev/null
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	wp_cli option update tkap_test_mail_fails 1 >/dev/null
+	# A file where the restore point wants to make a folder.
+	wp_cli eval '
+		TKAutopilot_Runner::set_inline( true );
+		add_filter( "tkautopilot_job_budget", function () { return 0.001; } );
+		$job = TKAutopilot_Window::start( "cli" );
+		for ( $i = 0; $i < 200 && TKAutopilot_Window::open_job(); $i++ ) {
+			$rp = TKAutopilot_Restore_Point::current();
+			if ( $rp && "building" === $rp["status"] && ! file_exists( $rp["dir"] . "/0" ) ) {
+				is_dir( $rp["dir"] ) || mkdir( $rp["dir"] );
+				touch( $rp["dir"] . "/0" );
+			}
+			TKAutopilot_Runner::run( $job );
+		}
+		TKAutopilot_Notifier::flush();
+	' >/dev/null 2>&1
+	expect "nothing was updated" "$(plugin_version tkap-good)" 1.0.0
+	expect "the site is open" "$(http_code "${URL}/")" 200
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	[[ "${out}" == *"stopped at"*"mkdir_failed"* && "${out}" == *"tkap-good"*"waiting"* ]] && ok "status says the run stopped, why, and what is waiting" || { ng "status hides the failed run:"; printf '%s\n' "${out}"; }
+	[[ "${out}" != *"Nothing is waiting"* ]] && ok "it does not claim that everything is installed" || ng "status claims that nothing is waiting"
+	screen_shows "the settings screen says so too" 'On, but the last run stopped at'
+	screen_shows "and lists what is waiting" 'Waiting: Autopilot fixture (tkap-good) 2.0.0'
+	screen_shows "and that email does not work" 'An email about a problem could not be sent'
+	expect "the email is kept for later" "$(wp_cli eval 'echo count( TKAutopilot_State::get( "outbox", array() ) );')" 1
+	wp_cli eval 'TKAutopilot_Notifier::flush(); TKAutopilot_Notifier::flush();' >/dev/null
+	expect "it is not tried again on every request" "$(wp_cli eval '$o = TKAutopilot_State::get( "outbox", array() ); echo $o[0]["tries"];')" 1
+	wp_cli option delete tkap_test_mail_fails >/dev/null
+	wp_cli eval '$o = TKAutopilot_State::get( "outbox", array() ); $o[0]["not_before"] = time() - 1; TKAutopilot_State::set( "outbox", $o ); TKAutopilot_Notifier::flush();' >/dev/null
+	expect "an hour later it goes out" "$(mail_count '\[Autopilot dev\] An update run was stopped and undone')" 1
+	expect "and is no longer waiting" "$(wp_cli eval 'echo count( TKAutopilot_State::get( "outbox", array() ) ), (int) TKAutopilot_State::get( "mail_failing_since", 0 );')" 00
+	assert_clean_end
+	wp_cli takumi-autopilot run >/dev/null 2>&1 || true
+	expect "the next run installs the update" "$(plugin_version tkap-good)" 2.0.0
+	out="$(wp_cli takumi-autopilot status 2>&1)"
+	[[ "${out}" == *"Nothing is waiting"* && "${out}" != *"stopped at"* ]] && ok "and status has forgotten the failed one" || { ng "status after the good run:"; printf '%s\n' "${out}"; }
+	# The planted file made PHP warn, as it should have.
+	in_wp sh -c ": > ${DOCROOT}/wp-content/debug.log"
+}
+
 core_version() { wp_cli eval 'echo wp_get_wp_version();' 2>/dev/null; }
 db_version() { wp_cli option get db_version 2>/dev/null; }
 theme_version() { wp_cli theme get "$1" --field=version 2>/dev/null; }
@@ -622,6 +738,12 @@ test_core_themes_translations() {
 		"$(wp_cli eval 'echo TKAutopilot_Health::problem( array( "code" => 302, "marker" => "ok", "location" => admin_url( "upgrade.php?_wp_http_referer=%2Fwp-admin%2F" ) ), array( "code" => 200 ) );')" database_upgrade_required
 
 	echo "  1) a core update that breaks the site"
+	# A translation left behind by another user, closed to the web server.
+	# Nobody needs it, so it must not stop the run - nor get lost in it.
+	local locked="${DOCROOT}/wp-content/languages/tkap-locked-ja.mo"
+	in_wp sh -c "echo x > ${locked} && chown root:root ${locked} && chmod 600 ${locked}"
+	# As www-data: root in this container may not set the setgid bit.
+	docker exec -u www-data "${WP}" chmod 2775 "${DOCROOT}/wp-content/languages"
 	wp_cli option update tkap_coreguard_pinned "${OLD_CORE}" >/dev/null
 	wp_cli plugin activate tkap-coreguard >/dev/null
 	wp_cli option update tkap_test_offer '["tkap-theme-good"]' --format=json >/dev/null
@@ -629,13 +751,17 @@ test_core_themes_translations() {
 	[[ "${out}" == *"WordPress"* && "${out}" == *"fixture theme (good)"* ]] && ok "check lists core and the theme" || { ng "check did not list core and the theme:"; printf '%s\n' "${out}"; }
 	[[ "${out}" == *"Translations"* ]] && ok "check lists the translations" || ng "check did not list the translations"
 
+	visitors_arrive
 	if out="$(wp_cli takumi-autopilot run 2>&1)"; then ng "run exited 0 although core was rolled back"; else ok "run exits non-zero"; fi
+	expect "visitors saw the site or the maintenance page, never an error" "$(visitors_leave)" "200 503"
 	printf '%s\n' "${out}" | sed 's/^/        /'
 	expect "core is back on ${OLD_CORE}" "$(core_version)" "${OLD_CORE}"
 	expect "the database upgrade was undone (db_version)" "$(db_version)" "${old_db}"
 	expect "core is on hold" "$(held_keys)" core
 	expect "the good theme was updated in the retry without core" "$(theme_version tkap-theme-good)" 2.0.0
 	[[ "$(po_date)" != *2020-01-01* ]] && ok "the out-of-date translation was updated" || ng "the translation is still the old one"
+	expect "the unreadable translation is still there, as it was" "$(in_wp stat -c '%U %a' "${locked}")" "root 600"
+	expect "the folder kept its permissions" "$(in_wp stat -c '%a' "${DOCROOT}/wp-content/languages")" 2775
 	expect "one email about the core rollback" "$(mail_count '\[Autopilot dev\] Update of WordPress')" 1
 	assert_clean_end
 
@@ -644,7 +770,9 @@ test_core_themes_translations() {
 	wp_cli takumi-autopilot release core >/dev/null
 	wp_cli option update tkap_test_offer '["tkap-theme-broken"]' --format=json >/dev/null
 	in_wp rm -f "${DOCROOT}/wp-content/tkap-mail.log"
+	visitors_arrive
 	if out="$(wp_cli takumi-autopilot run 2>&1)"; then ng "run exited 0 although the theme was rolled back"; else ok "run exits non-zero"; fi
+	expect "visitors saw the site or the maintenance page, never an error" "$(visitors_leave)" "200 503"
 	printf '%s\n' "${out}" | sed 's/^/        /'
 	expect "core was updated to ${new_core}" "$(core_version)" "${new_core}"
 	[[ "$(db_version)" != "${old_db}" ]] && ok "the database was upgraded for the new core" || ng "db_version is still ${old_db}"
@@ -654,16 +782,40 @@ test_core_themes_translations() {
 	expect "one email about the theme rollback" "$(mail_count '\[Autopilot dev\] Update of Autopilot fixture theme (broken)')" 1
 	expect "the core translation matches the new core" "$(wp_cli language core list --status=active --field=update 2>/dev/null)" none
 	assert_clean_end
+
+	echo "  3) the same core update in background requests, as at night"
+	wp_cli core download --version="${OLD_CORE}" --force --skip-content >/dev/null 2>&1
+	wp_cli eval '
+		global $wp_db_version;
+		update_option( "db_version", $wp_db_version );
+		TKAutopilot_State::delete( "last_started" );
+		wp_clear_scheduled_hook( "tkautopilot_tick" );
+		wp_schedule_event( time() - 1, "hourly", "tkautopilot_tick" );
+	' >/dev/null
+	in_wp rm -f "${DOCROOT}/wp-content/tkap-mail.log"
+	expect "the site runs WordPress ${OLD_CORE} again" "$(core_version)" "${OLD_CORE}"
+	visitors_arrive
+	curl -s -o /dev/null -m 5 "${URL}/wp-cron.php" || true
+	local i
+	for i in $(seq 1 60); do
+		[[ "$(core_version)" == "${new_core}" && "$(wp_cli eval 'echo TKAutopilot_Window::open_job() ? 1 : 0;')" == 0 ]] && break
+		sleep 1
+	done
+	expect "visitors saw the site or the maintenance page, never an error" "$(visitors_leave)" "200 503"
+	expect "core was updated to ${new_core}" "$(core_version)" "${new_core}"
+	expect "core is not on hold" "$(held_keys)" theme:tkap-theme-broken
+	expect "and there was nothing to email about" "$(mail_count '')" 0
+	assert_clean_end
 }
 
 cmd_test() {
 	docker container inspect "${WP}" >/dev/null 2>&1 || die "the site is not running; run: bin/dev-site.sh up"
 	deploy
 	local -a names=("$@")
-	[[ ${#names[@]} -gt 0 ]] || names=(cli_run freeze_and_expiry run_now_over_http when_something_is_in_the_way core_themes_translations)
+	[[ ${#names[@]} -gt 0 ]] || names=(cli_run freeze_and_expiry run_now_over_http when_something_is_in_the_way files_out_of_reach core_themes_translations)
 	local name
 	for name in "${names[@]}"; do
-		declare -F "test_${name}" >/dev/null || die "no such test: ${name} (there are: cli_run, freeze_and_expiry, run_now_over_http, when_something_is_in_the_way, core_themes_translations)"
+		declare -F "test_${name}" >/dev/null || die "no such test: ${name} (there are: cli_run, freeze_and_expiry, run_now_over_http, when_something_is_in_the_way, files_out_of_reach, core_themes_translations)"
 	done
 	for name in "${names[@]}"; do
 		"test_${name}"

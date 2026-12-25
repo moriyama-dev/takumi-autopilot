@@ -46,6 +46,13 @@ class TKAutopilot_Guard {
 	/** @var bool */
 	private static $ran = false;
 
+	/**
+	 * Whether the site's other plugins and the theme were kept out.
+	 *
+	 * @var bool
+	 */
+	private static $isolated = false;
+
 	/** @var string Nonce echoed back by the health marker. */
 	private static $check_nonce = '';
 
@@ -260,8 +267,11 @@ class TKAutopilot_Guard {
 		}
 
 		if ( self::may_pass( $freeze ) ) {
-			if ( ! empty( $_SERVER[ self::OPCACHE_HEADER ] ) && self::has_pass( $freeze ) ) {
-				self::reset_opcache();
+			if ( self::has_pass( $freeze ) ) {
+				if ( ! empty( $_SERVER[ self::OPCACHE_HEADER ] ) ) {
+					self::reset_opcache();
+				}
+				add_filter( 'recovery_mode_email', array( __CLASS__, 'hold_back_core_alarm' ), PHP_INT_MAX );
 			}
 			if ( self::is_window_request() ) {
 				self::isolate();
@@ -273,6 +283,30 @@ class TKAutopilot_Guard {
 	}
 
 	/**
+	 * Keep WordPress from emailing about a fatal error that only a health
+	 * check has seen.
+	 *
+	 * WordPress tells the administrator that the site "is experiencing a
+	 * technical issue", with a link to log in and repair it. The check that
+	 * found the error undoes the update moments later and sends its own
+	 * email, so by the time that link is opened there is nothing to repair.
+	 *
+	 * @param array $email Arguments for wp_mail().
+	 * @return array The same.
+	 */
+	public static function hold_back_core_alarm( $email ) {
+		// The request has already died, so nothing else is going to be sent
+		// from it. A plugin that keeps a log of emails should not record one
+		// that never went out.
+		remove_all_filters( 'pre_wp_mail' );
+		add_filter( 'pre_wp_mail', '__return_false' );
+		// WordPress sends this once a day at most and has already noted that
+		// it did. A visitor who meets an error later must still be heard.
+		delete_option( 'recovery_mode_email_last_sent' );
+		return $email;
+	}
+
+	/**
 	 * Called from the plugin on plugins_loaded. If the must-use loader is
 	 * missing (deleted by hand, or the folder is not writable) this is the
 	 * fallback: later than it should be, but better than not at all.
@@ -281,6 +315,14 @@ class TKAutopilot_Guard {
 		if ( ! self::$ran ) {
 			self::early();
 		}
+	}
+
+	/**
+	 * Whether this request runs without the site's other plugins (see
+	 * isolate()). Anything that relies on them has to wait for another one.
+	 */
+	public static function is_isolated() {
+		return self::$isolated;
 	}
 
 	/**
@@ -312,14 +354,16 @@ class TKAutopilot_Guard {
 	 */
 	private static function reset_opcache() {
 		$result = 'unavailable';
+		$lag    = 0;
 		if ( function_exists( 'opcache_reset' ) ) {
+			$lag    = ini_get( 'opcache.validate_timestamps' ) ? (int) ini_get( 'opcache.revalidate_freq' ) + 1 : 0;
 			$result = @opcache_reset() ? 'reset' : 'refused'; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- opcache.restrict_api may forbid it; the window only needs to know.
 		}
 		if ( ! headers_sent() ) {
 			header( 'Content-Type: text/plain; charset=utf-8' );
 			nocache_headers();
 		}
-		echo 'tkautopilot-opcache:' . esc_html( $result );
+		echo 'tkautopilot-opcache:' . esc_html( $result . ':' . $lag );
 		exit;
 	}
 
@@ -345,6 +389,8 @@ class TKAutopilot_Guard {
 	 * everything.
 	 */
 	private static function isolate() {
+		self::$isolated = true;
+
 		$own = basename( dirname( __DIR__ ) ) . '/';
 
 		add_filter(
@@ -490,6 +536,7 @@ class TKAutopilot_Guard {
 		require_once __DIR__ . '/class-tkautopilot-state.php';
 		require_once __DIR__ . '/class-tkautopilot-jobs.php';
 		require_once __DIR__ . '/class-tkautopilot-restore-point.php';
+		require_once __DIR__ . '/class-tkautopilot-health.php';
 		require_once __DIR__ . '/class-tkautopilot-window.php';
 
 		$recovered = false;

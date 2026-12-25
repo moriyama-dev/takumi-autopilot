@@ -58,6 +58,9 @@ class TKAutopilot_Window {
 	/** State key: updates that could not be installed, without harm to the site. */
 	const FAILING_KEY = 'failing';
 
+	/** State key: the last run, if it stopped before it was done. */
+	const FAILURE_KEY = 'last_failure';
+
 	const HELD_KEY   = 'held';
 	const OUTBOX_KEY = 'outbox';
 
@@ -230,7 +233,14 @@ class TKAutopilot_Window {
 		TKAutopilot_State::set( 'last_skipped', $pending['skipped'] );
 		self::report_skipped( $pending['skipped'] );
 
+		if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
+			// So that "wp takumi-autopilot check", run by somebody else, can
+			// say that it is not the one whose permissions matter.
+			TKAutopilot_State::set( 'web_user', self::process_user() );
+		}
+
 		if ( ! $state['items'] ) {
+			TKAutopilot_State::delete( self::FAILURE_KEY );
 			TKAutopilot_State::set( 'last_gate', array( 'ok' => true ) );
 			return self::next( $state, 'gate', true );
 		}
@@ -486,6 +496,12 @@ class TKAutopilot_Window {
 
 		$event = $interrupted ? 'expired_rolled_back' : 'rolled_back';
 
+		if ( $interrupted && ! $hold ) {
+			self::note_failure( 'expired', $state );
+		} else {
+			TKAutopilot_State::delete( self::FAILURE_KEY );
+		}
+
 		self::record(
 			$sound ? TKAutopilot_State::LEVEL_WARNING : TKAutopilot_State::LEVEL_ERROR,
 			$outcome['ok'] ? $event : 'rollback_incomplete',
@@ -573,6 +589,7 @@ class TKAutopilot_Window {
 		}
 
 		TKAutopilot_State::set( 'last_success', time() );
+		TKAutopilot_State::delete( self::FAILURE_KEY );
 		self::record( TKAutopilot_State::LEVEL_INFO, 'window_complete', array( 'updated' => $updated ), false );
 
 		// An update that failed without breaking anything (a download that
@@ -659,9 +676,10 @@ class TKAutopilot_Window {
 			$now[ $item['key'] ] = $item['skip'];
 			if ( ! isset( $told[ $item['key'] ] ) || $told[ $item['key'] ] !== $item['skip'] ) {
 				$new[] = array(
-					'name' => $item['name'],
-					'to'   => $item['to'],
-					'skip' => $item['skip'],
+					'name'  => $item['name'],
+					'to'    => $item['to'],
+					'skip'  => $item['skip'],
+					'files' => isset( $item['files'] ) ? $item['files'] : array(),
 				);
 			}
 		}
@@ -749,6 +767,24 @@ class TKAutopilot_Window {
 		};
 		add_filter( 'http_request_args', $let_through, 10, 2 );
 
+		// WordPress reports twice while its own .maintenance file is up:
+		// before it copies the new core files, and when it is about to let
+		// visitors back in. From the command line, the second is too early.
+		$closed = false;
+		$settle = function ( $message ) use ( &$closed ) {
+			if ( is_file( ABSPATH . '.maintenance' ) ) {
+				if ( $closed ) {
+					TKAutopilot_Health::wait_for_web_server();
+				}
+				$closed = true;
+			}
+			return $message;
+		};
+		if ( 'core' === $type && 'cli' === PHP_SAPI ) {
+			TKAutopilot_Health::reset_web_opcache( $pass );
+			add_filter( 'update_feedback', $settle );
+		}
+
 		if ( function_exists( 'set_time_limit' ) ) {
 			@set_time_limit( 0 ); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged, WordPress.PHP.NoSilencedErrors.Discouraged -- Not allowed on every host.
 		}
@@ -812,6 +848,7 @@ class TKAutopilot_Window {
 				remove_filter( $hook, $callback, PHP_INT_MAX );
 			}
 			remove_filter( 'update_feedback', $keepalive );
+			remove_filter( 'update_feedback', $settle );
 			remove_filter( 'upgrader_pre_download', $keepalive );
 			remove_filter( 'upgrader_pre_install', $keepalive );
 			remove_filter( 'upgrader_post_install', $keepalive );
@@ -981,6 +1018,56 @@ class TKAutopilot_Window {
 	}
 
 	/**
+	 * Remember that a run stopped before it was done, and what it was going
+	 * to install. Without this, a site on which every run fails would look
+	 * just like one with nothing left to update.
+	 *
+	 * Also called at must-use time, so it only touches the state table.
+	 *
+	 * @param string $message What stopped it.
+	 * @param array  $state   State of the job, as far as it is known.
+	 */
+	private static function note_failure( $message, array $state ) {
+		$names = array();
+		foreach ( isset( $state['items'] ) ? (array) $state['items'] : array() as $item ) {
+			$names[] = array(
+				'name' => $item['name'],
+				'type' => $item['type'],
+				'to'   => $item['to'],
+			);
+		}
+		TKAutopilot_State::set(
+			self::FAILURE_KEY,
+			array(
+				'time'    => time(),
+				'message' => (string) $message,
+				'items'   => $names,
+			)
+		);
+	}
+
+	/**
+	 * The last run, if it stopped before it was done.
+	 *
+	 * @return array{time:int, message:string, items:array}|null
+	 */
+	public static function last_failure() {
+		$failure = TKAutopilot_State::get( self::FAILURE_KEY );
+		return is_array( $failure ) && isset( $failure['time'] ) ? $failure : null;
+	}
+
+	/**
+	 * Name of the system user this process runs as, or '' if PHP cannot tell.
+	 */
+	public static function process_user() {
+		if ( ! function_exists( 'posix_geteuid' ) || ! function_exists( 'posix_getpwuid' ) ) {
+			return '';
+		}
+		$user = posix_getpwuid( posix_geteuid() );
+		return $user ? (string) $user['name'] : (string) posix_geteuid();
+	}
+
+	/**
 	 * Put the site back and unfreeze it, whatever state the window was in.
 	 *
 	 * @param string $reason  Why.
@@ -993,6 +1080,11 @@ class TKAutopilot_Window {
 
 		if ( $freeze && $job_id && (int) $freeze['job'] !== $job_id ) {
 			return; // Some other window's freeze.
+		}
+
+		if ( 'deactivated' !== $reason ) {
+			$job = $job_id ? TKAutopilot_Jobs::get( $job_id ) : null;
+			self::note_failure( $message, $job ? TKAutopilot_Jobs::decode( $job->state ) : array() );
 		}
 
 		if ( ! $freeze && ( ! $rp || 'rollback_incomplete' === $rp['status'] ) ) {
@@ -1086,6 +1178,8 @@ class TKAutopilot_Window {
 				)
 			);
 		}
+
+		self::note_failure( 'expired', $job ? TKAutopilot_Jobs::decode( $job->state ) : array() );
 
 		$hold = null;
 		$soon = false;

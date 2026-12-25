@@ -75,7 +75,9 @@ class TKAutopilot_CLI {
 			if ( 'info' === $row->level ) {
 				WP_CLI::log( $line );
 			} else {
-				$problem = true;
+				// An update that waits for a person is told about once and
+				// is no fault of this run.
+				$problem = $problem || 'needs_you' !== $row->event;
 				WP_CLI::warning( $line );
 			}
 		}
@@ -113,7 +115,7 @@ class TKAutopilot_CLI {
 				'name'   => $item['name'],
 				'from'   => $item['from'],
 				'to'     => $item['to'],
-				'action' => 'skip (' . $item['skip'] . ')',
+				'action' => 'skip (' . $item['skip'] . ( isset( $item['files']['example'] ) ? ': ' . $item['files']['example'] : '' ) . ')',
 			);
 		}
 		if ( $rows ) {
@@ -149,6 +151,20 @@ class TKAutopilot_CLI {
 		$problems = TKAutopilot_Health::baseline_problems( $baseline );
 		if ( ! $refresh['ok'] || ! $preflight['ok'] || $problems ) {
 			WP_CLI::error( 'This site would not be updated right now.' );
+		}
+
+		// File permissions are per user. What this user may do says nothing
+		// about the web server, which does the nightly run.
+		$me  = TKAutopilot_Window::process_user();
+		$web = (string) TKAutopilot_State::get( 'web_user', '' );
+		if ( '' !== $me && $me !== $web ) {
+			WP_CLI::warning(
+				sprintf(
+					'Checked as the user "%s". The nightly run is done by %s, which may not have the same file permissions. "wp takumi-autopilot status" shows what the last run found.',
+					$me,
+					'' !== $web ? 'the web server\'s user "' . $web . '"' : 'the web server\'s user'
+				)
+			);
 		}
 		WP_CLI::success( 'Ready.' );
 	}
@@ -195,6 +211,9 @@ class TKAutopilot_CLI {
 		$success = (int) TKAutopilot_State::get( 'last_success', 0 );
 		$unknown = (int) TKAutopilot_State::get( 'check_failing_since', 0 );
 		$gate    = TKAutopilot_State::get( 'last_gate' );
+		$failure = TKAutopilot_Window::last_failure();
+		$no_mail = (int) TKAutopilot_State::get( 'mail_failing_since', 0 );
+		$next    = TKAutopilot_Scheduler::next_run();
 		$when    = function ( $time ) {
 			return $time ? wp_date( 'Y-m-d H:i', $time ) : 'never';
 		};
@@ -219,9 +238,21 @@ class TKAutopilot_CLI {
 			),
 			array(
 				'what'  => 'Next run',
-				'value' => $when( TKAutopilot_Scheduler::next_due() ),
+				'value' => ! TKAutopilot_Settings::enabled() ? 'never' : ( $next <= time() ? 'within the hour' : $when( $next ) ),
 			),
 		);
+		if ( $failure ) {
+			$rows[] = array(
+				'what'  => 'Last run',
+				'value' => 'stopped at ' . $when( (int) $failure['time'] ) . ', nothing was updated: ' . $failure['message'],
+			);
+		}
+		if ( $no_mail ) {
+			$rows[] = array(
+				'what'  => 'Email',
+				'value' => 'could not be sent since ' . $when( $no_mail ),
+			);
+		}
 		WP_CLI\Utils\format_items( 'table', $rows, array( 'what', 'value' ) );
 
 		$rows = array();
@@ -239,7 +270,7 @@ class TKAutopilot_CLI {
 					'name'   => $item['name'],
 					'to'     => $item['to'],
 					'status' => 'needs you',
-					'detail' => TKAutopilot_Notifier::skip_text( $item['skip'] ),
+					'detail' => TKAutopilot_Notifier::skip_text( $item['skip'], isset( $item['files'] ) ? (array) $item['files'] : array() ),
 				);
 			}
 		}
@@ -252,9 +283,20 @@ class TKAutopilot_CLI {
 			);
 		}
 
+		foreach ( $failure ? $failure['items'] : array() as $item ) {
+			$rows[] = array(
+				'name'   => $item['name'],
+				'to'     => 'translation' === $item['type'] ? '' : $item['to'],
+				'status' => 'waiting',
+				'detail' => 'the last run stopped before it was done',
+			);
+		}
+
 		if ( $rows ) {
 			WP_CLI\Utils\format_items( 'table', $rows, array( 'name', 'to', 'status', 'detail' ) );
-		} else {
+		} elseif ( ! $success ) {
+			WP_CLI::log( 'No run has been completed yet. "wp takumi-autopilot check" lists what the next one would update.' );
+		} elseif ( ! $failure && ! $unknown && ! $paused ) {
 			WP_CLI::log( 'Nothing is waiting: every update found so far has been installed.' );
 		}
 	}

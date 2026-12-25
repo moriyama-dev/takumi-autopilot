@@ -149,6 +149,13 @@ class TKAutopilot_Scheduler {
 	}
 
 	/**
+	 * When the next run starts: now (at the next tick) if one is due.
+	 */
+	public static function next_run() {
+		return self::run_is_due() ? time() : self::next_due();
+	}
+
+	/**
 	 * Whether a run should start now.
 	 *
 	 * Normally once per scheduled time. A run that could not even start -
